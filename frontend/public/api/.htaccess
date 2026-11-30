@@ -1,0 +1,21 @@
+# KevFinanzas · Router de la API (/finanzas/api/)
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteBase /finanzas/api/
+
+  RewriteCond %{REQUEST_FILENAME} !-f
+  RewriteCond %{REQUEST_FILENAME} !-d
+  RewriteRule ^(.*)$ index.php?route=$1 [QSA,L]
+</IfModule>
+
+# Nunca servir credenciales ni la capa de conexión directamente
+<FilesMatch "^(config\.php|config\.example\.php|db\.php)$">
+  Require all denied
+</FilesMatch>
+
+<IfModule mod_headers.c>
+  Header set Cache-Control "no-cache, no-store, must-revalidate, max-age=0"
+  Header set Pragma "no-cache"
+  Header set Expires "0"
+  Header set X-Content-Type-Options "nosniff"
+</IfModule>

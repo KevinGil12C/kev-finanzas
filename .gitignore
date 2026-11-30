@@ -1,0 +1,32 @@
+# Dependencias
+node_modules/
+frontend/node_modules/
+
+# Build y despliegue
+deploy/
+frontend/dist/
+
+# Variables de entorno
+.env
+.env.*
+!.env.example
+
+# Credenciales reales de la API (solo config.example.php va al repo)
+**/config.php
+!**/config.example.php
+
+# Sistema operativo y editores
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.vscode/
+.idea/
+
+# Temporales
+*.tmp
+*.temp
+.cache/

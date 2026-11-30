@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="es" class="h-full">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F8FAFC" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0F172A" />
+    <meta
+      name="description"
+      content="KevFinanzas — control personal de ingresos, egresos y gastos hormiga. PWA mobile-first, privada y multi-perfil."
+    />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="KevFinanzas" />
+    <link rel="icon" type="image/svg+xml" href="/finanzas/favicon.svg" />
+    <link rel="apple-touch-icon" href="/finanzas/icons/icon-180.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Material+Icons+Round&display=swap"
+      rel="stylesheet"
+    />
+    <title>KevFinanzas</title>
+    <script>
+      try {
+        var saved = localStorage.getItem('kf_theme') || 'system'
+        var prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches
+        if (saved === 'dark' || (saved === 'system' && prefersDark)) {
+          document.documentElement.classList.add('dark')
+        }
+        var accent = localStorage.getItem('kf_accent')
+        if (accent && /^#[0-9A-Fa-f]{6}$/.test(accent)) {
+          document.documentElement.style.setProperty('--accent-color', accent)
+        }
+      } catch (e) {}
+    </script>
+  </head>
+  <body class="h-full">
+    <div id="app" class="min-h-full"></div>
+    <noscript>
+      <div style="padding: 2rem; font-family: system-ui; text-align: center">
+        KevFinanzas necesita JavaScript activado para funcionar.
+      </div>
+    </noscript>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
