@@ -8,10 +8,12 @@
   RewriteRule ^(.*)$ index.php?route=$1 [QSA,L]
 </IfModule>
 
-# Nunca servir credenciales ni la capa de conexión directamente
-<FilesMatch "^(config\.php|config\.example\.php|db\.php)$">
+# Nunca servir credenciales, mailer ni librerías directamente
+<FilesMatch "^(config\.php|config\.example\.php|db\.php|mailer\.php)$">
   Require all denied
 </FilesMatch>
+
+RewriteRule ^lib/ - [F,L]
 
 <IfModule mod_headers.c>
   Header set Cache-Control "no-cache, no-store, must-revalidate, max-age=0"

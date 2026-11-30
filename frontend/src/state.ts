@@ -2,22 +2,45 @@ import { api } from './services/api'
 import type { Categoria, TemaPreferido, Usuario } from './types'
 
 const PERIODO_KEY = 'kf_periodo'
+const QUINCENA_KEY = 'kf_quincena'
 const THEME_KEY = 'kf_theme'
 const ACCENT_KEY = 'kf_accent'
+const PRIVACY_KEY = 'kf_privacy'
 
-function readPeriodo(): string {
+function readStorage(key: string, fallback: string): string {
   try {
-    return localStorage.getItem(PERIODO_KEY) || 'all'
+    return localStorage.getItem(key) || fallback
   } catch {
-    return 'all'
+    return fallback
   }
 }
 
 export const state = {
   usuario: null as Usuario | null,
-  periodo: readPeriodo(),
+  periodo: readStorage(PERIODO_KEY, 'all'),
+  quincena: readStorage(QUINCENA_KEY, 'all'),
+  privacyMode: readStorage(PRIVACY_KEY, '0') === '1',
   categorias: [] as Categoria[],
   categoriasLoaded: false,
+}
+
+export function setQuincena(quincena: string): void {
+  state.quincena = quincena
+  try {
+    localStorage.setItem(QUINCENA_KEY, quincena)
+  } catch {
+    /* almacenamiento no disponible */
+  }
+}
+
+export function setPrivacyMode(enabled: boolean): void {
+  state.privacyMode = enabled
+  document.documentElement.classList.toggle('kf-privacy', enabled)
+  try {
+    localStorage.setItem(PRIVACY_KEY, enabled ? '1' : '0')
+  } catch {
+    /* almacenamiento no disponible */
+  }
 }
 
 export function setUsuario(usuario: Usuario | null): void {

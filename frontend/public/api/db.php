@@ -109,15 +109,148 @@ function kf_session_days(): int
     return $days > 0 ? $days : 30;
 }
 
+function kf_ensure_avatar_column(PDO $pdo): void
+{
+    static $checked = false;
+    if ($checked) {
+        return;
+    }
+    $checked = true;
+
+    if (!$pdo->query("SHOW COLUMNS FROM usuarios LIKE 'email'")->fetch()) {
+        $pdo->exec('ALTER TABLE usuarios ADD COLUMN email VARCHAR(120) NULL DEFAULT NULL AFTER username');
+        $pdo->exec('ALTER TABLE usuarios ADD UNIQUE KEY uq_usuarios_email (email)');
+    }
+    if (!$pdo->query("SHOW COLUMNS FROM usuarios LIKE 'avatar_url'")->fetch()) {
+        $pdo->exec('ALTER TABLE usuarios ADD COLUMN avatar_url VARCHAR(255) NULL DEFAULT NULL AFTER avatar_color');
+    }
+    if (!$pdo->query("SHOW COLUMNS FROM categorias LIKE 'presupuesto_mensual'")->fetch()) {
+        $pdo->exec('ALTER TABLE categorias ADD COLUMN presupuesto_mensual DECIMAL(12,2) NULL DEFAULT NULL AFTER es_gasto_hormiga');
+    }
+    if (!$pdo->query("SHOW COLUMNS FROM movimientos LIKE 'comprobante_url'")->fetch()) {
+        $pdo->exec('ALTER TABLE movimientos ADD COLUMN comprobante_url VARCHAR(255) NULL DEFAULT NULL AFTER nota');
+    }
+
+    $pdo->exec(
+        "CREATE TABLE IF NOT EXISTS transferencias (
+          id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+          usuario_id INT UNSIGNED NOT NULL,
+          monto DECIMAL(12,2) NOT NULL,
+          fecha DATE NOT NULL,
+          periodo VARCHAR(20) NOT NULL,
+          origen ENUM('Cuenta Bancaria / Débito','Billetera / Físico','Tarjeta de Crédito') NOT NULL,
+          destino ENUM('Cuenta Bancaria / Débito','Billetera / Físico','Tarjeta de Crédito') NOT NULL,
+          nota VARCHAR(255) NULL,
+          creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          PRIMARY KEY (id),
+          KEY idx_transf_usuario (usuario_id),
+          KEY idx_transf_fecha (fecha),
+          CONSTRAINT fk_transf_usuario FOREIGN KEY (usuario_id) REFERENCES usuarios (id) ON DELETE CASCADE ON UPDATE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+    );
+
+    $pdo->exec(
+        "CREATE TABLE IF NOT EXISTS recurrentes (
+          id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+          usuario_id INT UNSIGNED NOT NULL,
+          nombre VARCHAR(100) NOT NULL,
+          tipo ENUM('ingreso','egreso') NOT NULL DEFAULT 'egreso',
+          monto DECIMAL(12,2) NOT NULL,
+          categoria_id INT UNSIGNED NULL,
+          medio_pago ENUM('Cuenta Bancaria / Débito','Billetera / Físico','Tarjeta de Crédito') NOT NULL DEFAULT 'Cuenta Bancaria / Débito',
+          dia_corte TINYINT UNSIGNED NOT NULL DEFAULT 1,
+          activo TINYINT(1) NOT NULL DEFAULT 1,
+          ultimo_aplicado DATE NULL DEFAULT NULL,
+          creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          PRIMARY KEY (id),
+          KEY idx_rec_usuario (usuario_id),
+          CONSTRAINT fk_rec_usuario FOREIGN KEY (usuario_id) REFERENCES usuarios (id) ON DELETE CASCADE ON UPDATE CASCADE,
+          CONSTRAINT fk_rec_categoria FOREIGN KEY (categoria_id) REFERENCES categorias (id) ON DELETE SET NULL ON UPDATE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+    );
+
+    $pdo->exec(
+        "CREATE TABLE IF NOT EXISTS metas (
+          id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+          usuario_id INT UNSIGNED NOT NULL,
+          nombre VARCHAR(100) NOT NULL,
+          monto_objetivo DECIMAL(12,2) NOT NULL,
+          monto_actual DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+          icono VARCHAR(50) NOT NULL DEFAULT 'savings',
+          color VARCHAR(20) NOT NULL DEFAULT '#0F766E',
+          fecha_limite DATE NULL DEFAULT NULL,
+          completada TINYINT(1) NOT NULL DEFAULT 0,
+          creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          PRIMARY KEY (id),
+          KEY idx_metas_usuario (usuario_id),
+          CONSTRAINT fk_metas_usuario FOREIGN KEY (usuario_id) REFERENCES usuarios (id) ON DELETE CASCADE ON UPDATE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+    );
+}
+
+function kf_cursor_secret(): string
+{
+    $cfg = kf_config();
+    return hash('sha256', (string) ($cfg['DB_PASS'] ?? '') . '::kf_cursor::v1');
+}
+
+function kf_encode_cursor(string $fecha, int $id): string
+{
+    $payload = $fecha . '|' . $id;
+    $sig = substr(hash_hmac('sha256', $payload, kf_cursor_secret()), 0, 16);
+    return rtrim(strtr(base64_encode($payload . '|' . $sig), '+/', '-_'), '=');
+}
+
+function kf_decode_cursor(string $cursor): ?array
+{
+    if ($cursor === '' || strlen($cursor) > 100) {
+        return null;
+    }
+    $raw = base64_decode(strtr($cursor, '-_', '+/'), true);
+    if ($raw === false) {
+        return null;
+    }
+    $parts = explode('|', $raw);
+    if (count($parts) !== 3) {
+        return null;
+    }
+    [$fecha, $idStr, $sig] = $parts;
+    if (!kf_valid_date($fecha) || !ctype_digit($idStr)) {
+        return null;
+    }
+    $expected = substr(hash_hmac('sha256', $fecha . '|' . $idStr, kf_cursor_secret()), 0, 16);
+    if (!hash_equals($expected, $sig)) {
+        return null;
+    }
+    return ['fecha' => $fecha, 'id' => (int) $idStr];
+}
+
+function kf_current_token_hash(): ?string
+{
+    $token = $_COOKIE[KF_SESSION_COOKIE] ?? '';
+    if (!is_string($token) || !preg_match('/^[a-f0-9]{64}$/', $token)) {
+        return null;
+    }
+    return hash('sha256', $token);
+}
+
 function kf_map_usuario(array $row): array
 {
+    $avatarUrl = isset($row['avatar_url']) && $row['avatar_url'] !== '' ? (string) $row['avatar_url'] : null;
+    if ($avatarUrl !== null && strpos($avatarUrl, '/finanzas/uploads/avatars/') === 0) {
+        $avatarUrl = '/finanzas/api/archivos/avatars/' . basename($avatarUrl);
+    }
+
     return [
         'id' => (int) $row['id'],
         'nombre' => (string) $row['nombre'],
         'username' => (string) $row['username'],
+        'email' => isset($row['email']) && $row['email'] !== '' ? (string) $row['email'] : null,
         'avatar_color' => (string) ($row['avatar_color'] ?? '#0F766E'),
+        'avatar_url' => $avatarUrl,
         'tema_preferido' => (string) ($row['tema_preferido'] ?? 'system'),
         'color_acento' => (string) ($row['color_acento'] ?? '#0F766E'),
+        'puede_eliminar_categorias' => ((int) $row['id'] === 1) || (strtolower((string) $row['username']) === 'kevscl'),
         'creado_en' => $row['creado_en'] ?? null,
     ];
 }
@@ -135,9 +268,12 @@ function kf_current_user(): ?array
         return null;
     }
 
+    $pdo = kf_pdo();
+    kf_ensure_avatar_column($pdo);
+
     $tokenHash = hash('sha256', $token);
-    $stmt = kf_pdo()->prepare(
-        'SELECT u.id, u.nombre, u.username, u.avatar_color, u.tema_preferido, u.color_acento, u.creado_en
+    $stmt = $pdo->prepare(
+        'SELECT u.id, u.nombre, u.username, u.email, u.avatar_color, u.avatar_url, u.tema_preferido, u.color_acento, u.creado_en
            FROM sesiones s
            INNER JOIN usuarios u ON u.id = s.usuario_id
           WHERE s.token_hash = ? AND s.expira_en > NOW()

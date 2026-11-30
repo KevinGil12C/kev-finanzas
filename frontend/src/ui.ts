@@ -39,9 +39,12 @@ export interface OverlayHandle {
 }
 
 export function openOverlay(panelHtml: string): OverlayHandle {
+  const previousFocus = document.activeElement as HTMLElement | null
   const overlay = document.createElement('div')
   overlay.className =
     'fixed inset-0 z-[80] flex items-end justify-center bg-slate-950/60 backdrop-blur-sm sm:items-center sm:p-4'
+  overlay.setAttribute('role', 'dialog')
+  overlay.setAttribute('aria-modal', 'true')
   overlay.dataset.kfOverlay = 'true'
   overlay.innerHTML = panelHtml
   document.body.appendChild(overlay)
@@ -53,6 +56,9 @@ export function openOverlay(panelHtml: string): OverlayHandle {
     overlay.remove()
     document.body.style.overflow = previousOverflow
     document.removeEventListener('keydown', onKey)
+    if (previousFocus && typeof previousFocus.focus === 'function') {
+      previousFocus.focus()
+    }
   }
 
   const onKey = (event: KeyboardEvent): void => {

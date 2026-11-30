@@ -111,7 +111,7 @@ export async function openCategoriaSwalModal(
 
   const result = await Swal.fire<CategoriaPayload>({
     title: categoria ? 'Editar categoría' : 'Nueva categoría',
-    width: '32rem',
+    width: 'min(32rem, calc(100vw - 1.5rem))',
     showCancelButton: true,
     confirmButtonText: categoria ? 'Guardar cambios' : 'Crear categoría',
     cancelButtonText: 'Cancelar',
@@ -163,9 +163,9 @@ export async function openCategoriaSwalModal(
       <div>
         <div class="mb-1.5 flex items-center justify-between gap-2">
           <span class="label">Icono</span>
-          <input id="swal-icon-search" type="search" placeholder="Buscar icono..." class="w-40 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-700 outline-none focus:border-[var(--accent-color)] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200" />
+          <input id="swal-icon-search" type="search" placeholder="Buscar icono..." class="w-32 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-700 outline-none focus:border-[var(--accent-color)] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 sm:w-40" />
         </div>
-        <div id="swal-icon-grid" class="grid max-h-40 grid-cols-6 gap-1.5 overflow-y-auto rounded-xl border border-slate-200 p-2 dark:border-slate-800"></div>
+        <div id="swal-icon-grid" class="grid max-h-40 grid-cols-5 gap-1.5 overflow-y-auto rounded-xl border border-slate-200 p-2 dark:border-slate-800 sm:grid-cols-6"></div>
       </div>
 
       <div>
@@ -193,16 +193,23 @@ export async function openCategoriaSwalModal(
         </div>
       </div>
 
-      <div id="swal-hormiga-row" class="flex items-center justify-between rounded-xl border border-slate-200 px-3 py-2.5 dark:border-slate-800 ${
-        tipo === 'ingreso' ? 'hidden' : ''
-      }">
-        <div>
-          <p class="text-sm font-medium text-slate-900 dark:text-white">Cuenta como Gasto Hormiga</p>
-          <p class="text-[11px] text-slate-500 dark:text-slate-400">Se suma en el indicador de gastos hormiga.</p>
+      <div id="swal-hormiga-row" class="space-y-3 ${tipo === 'ingreso' ? 'hidden' : ''}">
+        <label class="block">
+          <span class="label mb-1.5 block">Presupuesto mensual (opcional)</span>
+          <input id="swal-cat-presupuesto" class="input num" type="number" min="0" step="0.01" placeholder="Sin límite" value="${
+            categoria?.presupuesto_mensual ? esc(String(categoria.presupuesto_mensual)) : ''
+          }" />
+        </label>
+
+        <div class="flex items-center justify-between rounded-xl border border-slate-200 px-3 py-2.5 dark:border-slate-800">
+          <div>
+            <p class="text-sm font-medium text-slate-900 dark:text-white">Cuenta como Gasto Hormiga</p>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400">Se suma en el indicador de gastos hormiga.</p>
+          </div>
+          <button type="button" id="swal-hormiga-switch" class="switch ${hormiga ? 'on' : ''}" aria-pressed="${hormiga}">
+            <span></span>
+          </button>
         </div>
-        <button type="button" id="swal-hormiga-switch" class="switch ${hormiga ? 'on' : ''}" aria-pressed="${hormiga}">
-          <span></span>
-        </button>
       </div>
     </div>`,
     didOpen: (popup) => {
@@ -296,12 +303,15 @@ export async function openCategoriaSwalModal(
         Swal.showValidationMessage('Escribe un nombre para la categoría.')
         return false
       }
+      const presRaw = popup?.querySelector<HTMLInputElement>('#swal-cat-presupuesto')?.value.trim() ?? ''
+      const presNum = presRaw ? Number(presRaw) : null
       return {
         nombre,
         tipo,
         icono,
         color,
         es_gasto_hormiga: tipo === 'egreso' ? hormiga : false,
+        presupuesto_mensual: tipo === 'egreso' && presNum && presNum > 0 ? presNum : null,
         activa,
       }
     },

@@ -12,6 +12,9 @@
   RewriteCond %{HTTP:X-Forwarded-Proto} !https
   RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
 
+  # Bloquear acceso directo a archivos subidos (se sirven solo vía API autenticada)
+  RewriteRule ^uploads/ - [F,L]
+
   # Rutas limpias de la API REST -> api/index.php?route=...
   RewriteRule ^api/(.*)$ api/index.php?route=$1 [QSA,L]
 
@@ -21,12 +24,18 @@
   RewriteRule ^ index.html [L]
 </IfModule>
 
+<IfModule LiteSpeed>
+  CacheDisable public /
+  CacheDisable private /
+</IfModule>
+
 <IfModule mod_headers.c>
-  # Sin caché para Service Worker, manifiesto y API
-  <FilesMatch "^(sw\.js|manifest\.webmanifest)$">
+  # Sin caché para index.html, Service Worker, manifiesto y API
+  <FilesMatch "^(index\.html|sw\.js|manifest\.webmanifest|registerSW\.js)$">
     Header set Cache-Control "no-cache, no-store, must-revalidate, max-age=0"
     Header set Pragma "no-cache"
     Header set Expires "0"
+    Header set X-LiteSpeed-Cache-Control "no-cache"
   </FilesMatch>
 
   <If "%{REQUEST_URI} =~ m#^/finanzas/api/#">
@@ -56,6 +65,7 @@
 # Caché de assets estáticos (Vite los versiona con hash)
 <IfModule mod_expires.c>
   ExpiresActive On
+  ExpiresByType text/html "access plus 0 seconds"
   ExpiresByType image/png "access plus 1 year"
   ExpiresByType image/svg+xml "access plus 1 year"
   ExpiresByType font/woff2 "access plus 1 year"

@@ -16,14 +16,18 @@ export interface Usuario {
   id: number
   nombre: string
   username: string
+  email?: string | null
   avatar_color: string
+  avatar_url?: string | null
   tema_preferido: TemaPreferido
   color_acento: string
+  puede_eliminar_categorias?: boolean
   creado_en?: string | null
 }
 
 export interface RegisterPayload {
   nombre: string
+  email: string
   username: string
   pin: string
   avatar_color: string
@@ -36,6 +40,7 @@ export interface LoginPayload {
 
 export interface PerfilUpdatePayload {
   nombre?: string
+  email?: string
   username?: string
   avatar_color?: string
   tema_preferido?: TemaPreferido
@@ -51,6 +56,7 @@ export interface Categoria {
   icono: string
   color: string
   es_gasto_hormiga: boolean
+  presupuesto_mensual?: number | null
   activa: boolean
   movimientos: number
   total?: number
@@ -63,6 +69,7 @@ export interface CategoriaPayload {
   icono: string
   color: string
   es_gasto_hormiga: boolean
+  presupuesto_mensual?: number | null
   activa: boolean
 }
 
@@ -80,7 +87,64 @@ export interface Movimiento {
   es_gasto_hormiga: boolean
   medio_pago: MedioPago
   nota: string | null
+  comprobante_url?: string | null
   creado_en?: string | null
+}
+
+export interface PlantillaMovimiento {
+  tipo: Tipo
+  monto: number
+  categoria_id: number | null
+  categoria: string | null
+  categoria_icono?: string | null
+  categoria_color?: string | null
+  medio_pago: MedioPago
+  nota: string | null
+}
+
+export interface SesionInfo {
+  id: number
+  user_agent: string
+  es_actual: boolean
+  expira_en: string
+  creado_en: string
+}
+
+export interface Transferencia {
+  id: number
+  monto: number
+  fecha: string
+  periodo: string
+  origen: MedioPago
+  destino: MedioPago
+  nota: string | null
+  creado_en: string
+}
+
+export interface Recurrente {
+  id: number
+  nombre: string
+  tipo: Tipo
+  monto: number
+  categoria_id: number | null
+  categoria: string | null
+  categoria_icono?: string | null
+  categoria_color?: string | null
+  medio_pago: MedioPago
+  dia_corte: number
+  activo: boolean
+  ultimo_aplicado: string | null
+}
+
+export interface MetaAhorro {
+  id: number
+  nombre: string
+  monto_objetivo: number
+  monto_actual: number
+  icono: string
+  color: string
+  fecha_limite: string | null
+  completada: boolean
 }
 
 export interface MovimientoPayload {
@@ -123,6 +187,7 @@ export interface CategoriaResumen {
   total: number
   pct: number
   es_gasto_hormiga: boolean
+  presupuesto_mensual?: number | null
 }
 
 export interface SeriePunto {
@@ -134,6 +199,7 @@ export interface SeriePunto {
 
 export interface Resumen {
   periodo: string
+  quincena?: string
   totales: Totales
   hormiga: HormigaResumen
   medios: MedioResumen[]
@@ -152,5 +218,5 @@ export interface MovimientosFiltros {
   desde?: string
   hasta?: string
   limit?: number
-  offset?: number
+  cursor?: string
 }

@@ -69,14 +69,14 @@ export async function renderMovimientoDetail(view: HTMLElement, id: number): Pro
             </div>
           </div>
 
-          <div class="grid grid-cols-2 gap-3">
-            <div>
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div class="min-w-0">
               <label for="md-fecha" class="label">Fecha</label>
-              <input id="md-fecha" type="date" class="input mt-1.5" value="${esc(mov.fecha)}" />
+              <input id="md-fecha" type="date" class="input mt-1.5 min-w-0" value="${esc(mov.fecha)}" />
             </div>
-            <div>
+            <div class="min-w-0">
               <label for="md-quincena" class="label">Quincena</label>
-              <select id="md-quincena" class="input mt-1.5">
+              <select id="md-quincena" class="input mt-1.5 min-w-0">
                 ${QUINCENAS.map(
                   (q) => `<option value="${q}" ${q === mov.quincena ? 'selected' : ''}>${q}</option>`,
                 ).join('')}
@@ -119,6 +119,34 @@ export async function renderMovimientoDetail(view: HTMLElement, id: number): Pro
 
           <button type="submit" id="md-save" class="btn-primary w-full py-3">Guardar cambios</button>
         </form>
+      </div>
+
+      <div class="card space-y-3 p-5 sm:p-6">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <p class="label">Comprobante / Ticket</p>
+            <p class="mt-0.5 text-xs text-slate-500 dark:text-slate-400">JPG, PNG o WebP · máx. 3 MB</p>
+          </div>
+          ${
+            mov.comprobante_url
+              ? `<button type="button" id="md-receipt-del" class="btn-ghost px-2.5 py-1.5 text-xs text-rose-600 dark:text-rose-400">
+                  ${MaterialIcon('delete', 'text-[15px]')} Quitar
+                </button>`
+              : ''
+          }
+        </div>
+        ${
+          mov.comprobante_url
+            ? `<a href="${esc(mov.comprobante_url)}" target="_blank" rel="noopener" class="block overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800">
+                <img src="${esc(mov.comprobante_url)}" alt="Comprobante" class="max-h-72 w-full object-contain bg-slate-50 dark:bg-slate-950" />
+              </a>`
+            : ''
+        }
+        <label class="btn-ghost w-full cursor-pointer py-2.5 text-xs">
+          ${MaterialIcon('upload', 'text-[16px]')}
+          <span>${mov.comprobante_url ? 'Reemplazar comprobante' : 'Subir foto del ticket'}</span>
+          <input id="md-receipt-file" type="file" accept="image/jpeg,image/png,image/webp" class="hidden" />
+        </label>
       </div>
     </section>`
 
@@ -233,6 +261,40 @@ export async function renderMovimientoDetail(view: HTMLElement, id: number): Pro
         errorEl.classList.remove('hidden')
         saveBtn.disabled = false
         saveBtn.innerHTML = original
+      }
+    })
+
+    view.querySelector('#md-receipt-file')?.addEventListener('change', async (e) => {
+      const input = e.currentTarget as HTMLInputElement
+      const file = input.files?.[0]
+      input.value = ''
+      if (!file) return
+      if (file.size > 3 * 1024 * 1024) {
+        showToast('El comprobante debe pesar máximo 3 MB.', 'error')
+        return
+      }
+      try {
+        await api.movimientos.uploadComprobante(mov.id, file)
+        showToast('Comprobante guardado')
+        void renderMovimientoDetail(view, mov.id)
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'No se pudo subir el comprobante.', 'error')
+      }
+    })
+
+    view.querySelector('#md-receipt-del')?.addEventListener('click', async () => {
+      const ok = await confirmAction({
+        title: '¿Quitar comprobante?',
+        confirmText: 'Quitar',
+        danger: true,
+      })
+      if (!ok) return
+      try {
+        await api.movimientos.deleteComprobante(mov.id)
+        showToast('Comprobante eliminado')
+        void renderMovimientoDetail(view, mov.id)
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'No se pudo quitar.', 'error')
       }
     })
   } catch {

@@ -28,6 +28,8 @@ const filtros = {
 type FilterKey = keyof typeof filtros
 
 let currentMovs: Movimiento[] = []
+let nextCursor: string | null = null
+let hasMoreMovs = false
 let reloadToken = 0
 let viewToken = 0
 
@@ -94,37 +96,37 @@ function movimientosHtml(categorias: Categoria[], periodos: string[]): string {
         />
       </div>
 
-      <div class="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
-        <label class="block">
+      <div class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+        <label class="block min-w-0">
           <span class="label mb-1 block">Periodo</span>
-          <select id="f-periodo" class="input h-10 py-0">${periodoOptions(periodos, filtros.periodo)}</select>
+          <select id="f-periodo" class="input h-10 min-w-0 py-0">${periodoOptions(periodos, filtros.periodo)}</select>
         </label>
-        <label class="block">
+        <label class="block min-w-0">
           <span class="label mb-1 block">Quincena</span>
-          <select id="f-quincena" class="input h-10 py-0">
+          <select id="f-quincena" class="input h-10 min-w-0 py-0">
             <option value="">Todas</option>
             <option value="Quincena 1" ${filtros.quincena === 'Quincena 1' ? 'selected' : ''}>Quincena 1</option>
             <option value="Quincena 2" ${filtros.quincena === 'Quincena 2' ? 'selected' : ''}>Quincena 2</option>
           </select>
         </label>
-        <label class="block">
+        <label class="block min-w-0">
           <span class="label mb-1 block">Tipo</span>
-          <select id="f-tipo" class="input h-10 py-0">
+          <select id="f-tipo" class="input h-10 min-w-0 py-0">
             <option value="">Todos</option>
             <option value="ingreso" ${filtros.tipo === 'ingreso' ? 'selected' : ''}>Ingresos</option>
             <option value="egreso" ${filtros.tipo === 'egreso' ? 'selected' : ''}>Egresos</option>
           </select>
         </label>
-        <label class="block">
+        <label class="block min-w-0">
           <span class="label mb-1 block">Categoría</span>
-          <select id="f-categoria" class="input h-10 py-0">${categoriaOptions(
+          <select id="f-categoria" class="input h-10 min-w-0 py-0">${categoriaOptions(
             categorias,
             filtros.categoria_id,
           )}</select>
         </label>
-        <label class="block">
+        <label class="block min-w-0">
           <span class="label mb-1 block">Medio de pago</span>
-          <select id="f-medio" class="input h-10 py-0">
+          <select id="f-medio" class="input h-10 min-w-0 py-0">
             <option value="">Todos</option>
             ${MEDIOS.map(
               (medio) =>
@@ -156,9 +158,9 @@ function itemHtml(mov: Movimiento): string {
     : 'text-rose-600 dark:text-rose-400'
   const amount = isIncome ? signedMoney(mov.monto) : `\u2212${money(mov.monto)}`
 
-  return `<article class="card p-3.5">
+  return `<article class="p-3.5 transition hover:bg-slate-50/70 dark:hover:bg-slate-800/40 sm:px-4">
     <div class="flex items-start gap-3">
-      <div class="flex h-11 w-11 shrink-0 flex-col items-center justify-center rounded-xl border border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-800/60">
+      <div class="flex h-11 w-11 shrink-0 flex-col items-center justify-center rounded-xl border border-slate-200/80 bg-slate-50 dark:border-slate-800 dark:bg-slate-800/60">
         <span class="text-[9px] font-semibold uppercase tracking-wide text-slate-400">${esc(month)}</span>
         <span class="text-sm font-semibold num">${esc(day)}</span>
       </div>
@@ -183,6 +185,14 @@ function itemHtml(mov: Movimiento): string {
           <span class="badge-muted whitespace-nowrap">${esc(mov.medio_pago)}</span>
           <span class="badge-muted whitespace-nowrap">${esc(mov.quincena)}</span>
           ${mov.es_gasto_hormiga ? '<span class="badge-teal">Hormiga</span>' : ''}
+          ${
+            mov.comprobante_url
+              ? `<span class="badge-muted inline-flex items-center gap-0.5">${MaterialIcon(
+                  'receipt_long',
+                  'text-[12px]',
+                )} Ticket</span>`
+              : ''
+          }
           <span class="ml-auto flex items-center gap-0.5">
             <button type="button" data-edit="${mov.id}" class="icon-btn h-8 w-8" aria-label="Editar movimiento">${MaterialIcon(
               'edit',
@@ -203,35 +213,70 @@ interface ListResponse {
   movimientos: Movimiento[]
   total: number
   totales: { ingresos: number; egresos: number }
+  has_more?: boolean
+  next_cursor?: string | null
 }
 
-function summaryText(response: ListResponse): string {
-  const prefix =
-    response.movimientos.length < response.total
-      ? `Mostrando ${response.movimientos.length} de ${response.total} · `
-      : ''
+function summaryText(response: ListResponse, loadedCount: number): string {
+  const prefix = loadedCount < response.total ? `Mostrando ${loadedCount} de ${response.total} · ` : ''
 
   return `${prefix}${response.total} mov. · Ing. ${money(response.totales.ingresos)} · Egr. ${money(
     response.totales.egresos,
   )}`
 }
 
-function updateList(view: HTMLElement, response: ListResponse): void {
-  currentMovs = response.movimientos
+function updateList(view: HTMLElement, response: ListResponse, append = false): void {
+  currentMovs = append ? [...currentMovs, ...response.movimientos] : response.movimientos
+  hasMoreMovs = Boolean(response.has_more)
+  nextCursor = response.next_cursor ?? null
+
   const list = view.querySelector<HTMLElement>('#mov-list')
   if (list) {
-    list.innerHTML =
-      response.movimientos.length > 0
-        ? `<div class="space-y-2.5">${response.movimientos.map(itemHtml).join('')}</div>`
-        : emptyState(
-            'Sin movimientos',
-            'Ajusta los filtros o registra un movimiento nuevo con el botón +.',
-            'receipt_long',
-          )
+    if (currentMovs.length > 0) {
+      list.innerHTML = `<div class="card divide-y divide-slate-100 overflow-hidden dark:divide-slate-800/80">${currentMovs
+        .map(itemHtml)
+        .join('')}</div>${
+        hasMoreMovs
+          ? `<div class="mt-4 flex justify-center">
+              <button type="button" id="mov-load-more" class="btn-ghost px-5 py-2.5 text-xs">
+                Cargar más movimientos
+              </button>
+            </div>`
+          : ''
+      }`
+      list.querySelector('#mov-load-more')?.addEventListener('click', () => {
+        void loadMore(view)
+      })
+    } else {
+      list.innerHTML = emptyState(
+        'Sin movimientos',
+        'Ajusta los filtros o registra un movimiento nuevo con el botón +.',
+        'receipt_long',
+      )
+    }
   }
 
   const summary = view.querySelector<HTMLElement>('#mov-summary')
-  if (summary) summary.textContent = summaryText(response)
+  if (summary) summary.textContent = summaryText(response, currentMovs.length)
+}
+
+async function loadMore(view: HTMLElement): Promise<void> {
+  if (!hasMoreMovs || !nextCursor) return
+  const btn = view.querySelector<HTMLButtonElement>('#mov-load-more')
+  if (btn) {
+    btn.disabled = true
+    btn.textContent = 'Cargando…'
+  }
+  try {
+    const response = await api.movimientos.list({ ...filtros, limit: 50, cursor: nextCursor })
+    updateList(view, response, true)
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : 'Error al cargar más.', 'error')
+    if (btn) {
+      btn.disabled = false
+      btn.textContent = 'Cargar más movimientos'
+    }
+  }
 }
 
 async function reload(view: HTMLElement): Promise<void> {
@@ -245,9 +290,9 @@ async function reload(view: HTMLElement): Promise<void> {
   ).join('')}</div>`
 
   try {
-    const response = await api.movimientos.list({ ...filtros, limit: 800 })
+    const response = await api.movimientos.list({ ...filtros, limit: 50 })
     if (token !== reloadToken) return
-    updateList(view, response)
+    updateList(view, response, false)
   } catch (error) {
     if (token !== reloadToken) return
     list.innerHTML = `<div class="card p-4 text-sm text-rose-600 dark:text-rose-400">${esc(
@@ -353,12 +398,12 @@ export async function renderMovimientos(view: HTMLElement): Promise<void> {
   try {
     const [categorias, list] = await Promise.all([
       loadCategorias(),
-      api.movimientos.list({ ...filtros, limit: 800 }),
+      api.movimientos.list({ ...filtros, limit: 50 }),
     ])
     if (token !== viewToken || view.dataset.route !== 'movimientos') return
 
     view.innerHTML = movimientosHtml(categorias, list.periodos)
-    updateList(view, list)
+    updateList(view, list, false)
     bindMovimientos(view)
   } catch (error) {
     if (token !== viewToken || view.dataset.route !== 'movimientos') return

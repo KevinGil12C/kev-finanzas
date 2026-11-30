@@ -2,12 +2,19 @@ import type {
   Categoria,
   CategoriaPayload,
   LoginPayload,
+  MedioPago,
+  MetaAhorro,
   Movimiento,
   MovimientoPayload,
   MovimientosFiltros,
   PerfilUpdatePayload,
+  PlantillaMovimiento,
+  Recurrente,
   RegisterPayload,
   Resumen,
+  SesionInfo,
+  Tipo,
+  Transferencia,
   Usuario,
 } from '../types'
 
@@ -52,15 +59,23 @@ async function request<T>(endpoint: string, options: RequestOptions = {}): Promi
   }
 
   let response: Response
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), 15000)
   try {
     response = await fetch(url.toString(), {
       method: options.method ?? 'GET',
       credentials: 'include',
       headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal: controller.signal,
     })
-  } catch {
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new ApiError('Tiempo de espera agotado al conectar con el servidor.', 0)
+    }
     throw new ApiError('No se pudo conectar con el servidor. Revisa tu conexión.', 0)
+  } finally {
+    window.clearTimeout(timer)
   }
 
   const text = await response.text()
@@ -107,6 +122,20 @@ export const api = {
         skipUnauthorizedEvent: true,
       })
     },
+    forgotPassword(email: string): Promise<{ ok: true; message: string }> {
+      return request('auth/forgot-password', {
+        method: 'POST',
+        body: { email },
+        skipUnauthorizedEvent: true,
+      })
+    },
+    resetPassword(token: string, pin_nuevo: string, cerrar_sesiones = true): Promise<{ ok: true; message: string }> {
+      return request('auth/reset-password', {
+        method: 'POST',
+        body: { token, pin_nuevo, cerrar_sesiones },
+        skipUnauthorizedEvent: true,
+      })
+    },
   },
 
   perfil: {
@@ -115,6 +144,30 @@ export const api = {
     },
     update(payload: PerfilUpdatePayload): Promise<{ ok: true; usuario: Usuario }> {
       return request('perfil', { method: 'PUT', body: payload })
+    },
+    async uploadAvatar(file: File): Promise<{ ok: true; usuario: Usuario }> {
+      const form = new FormData()
+      form.append('avatar', file)
+      let response: Response
+      try {
+        response = await fetch(new URL(`${API_BASE}perfil/avatar`, window.location.origin).toString(), {
+          method: 'POST',
+          credentials: 'include',
+          body: form,
+        })
+      } catch {
+        throw new ApiError('No se pudo conectar con el servidor.', 0)
+      }
+      const payload = (await response.json().catch(() => null)) as
+        | ({ ok: true; usuario: Usuario } | { ok: false; error?: string })
+        | null
+      if (!response.ok || !payload || !payload.ok) {
+        throw new ApiError((payload as { error?: string } | null)?.error ?? `Error ${response.status}`, response.status)
+      }
+      return payload as { ok: true; usuario: Usuario }
+    },
+    deleteAvatar(): Promise<{ ok: true; usuario: Usuario }> {
+      return request('perfil/avatar', { method: 'DELETE' })
     },
   },
 
@@ -152,7 +205,8 @@ export const api = {
       total: number
       totales: { ingresos: number; egresos: number }
       limit: number
-      offset: number
+      has_more: boolean
+      next_cursor: string | null
       periodos: string[]
     }> {
       const query: Record<string, string | number | undefined> = {}
@@ -162,6 +216,9 @@ export const api = {
         }
       }
       return request('movimientos', { query })
+    },
+    plantillas(): Promise<{ ok: true; plantillas: PlantillaMovimiento[] }> {
+      return request('movimientos/plantillas')
     },
     get(id: number): Promise<{ ok: true; movimiento: Movimiento }> {
       return request(`movimientos/${id}`)
@@ -175,9 +232,117 @@ export const api = {
     remove(id: number): Promise<{ ok: true }> {
       return request(`movimientos/${id}`, { method: 'DELETE' })
     },
+    async uploadComprobante(id: number, file: File): Promise<{ ok: true; movimiento: Movimiento }> {
+      const form = new FormData()
+      form.append('comprobante', file)
+      const response = await fetch(
+        new URL(`${API_BASE}movimientos/${id}/comprobante`, window.location.origin).toString(),
+        { method: 'POST', credentials: 'include', body: form },
+      )
+      const payload = (await response.json().catch(() => null)) as
+        | ({ ok: true; movimiento: Movimiento } | { ok: false; error?: string })
+        | null
+      if (!response.ok || !payload || !payload.ok) {
+        throw new ApiError((payload as { error?: string } | null)?.error ?? `Error ${response.status}`, response.status)
+      }
+      return payload as { ok: true; movimiento: Movimiento }
+    },
+    deleteComprobante(id: number): Promise<{ ok: true; movimiento: Movimiento }> {
+      return request(`movimientos/${id}/comprobante`, { method: 'DELETE' })
+    },
   },
 
-  resumen(periodo: string): Promise<Resumen & { ok: true }> {
-    return request('resumen', { query: { periodo } })
+  resumen(periodo: string, quincena = 'all'): Promise<Resumen & { ok: true }> {
+    return request('resumen', { query: { periodo, quincena } })
+  },
+
+  sesiones: {
+    list(): Promise<{ ok: true; sesiones: SesionInfo[] }> {
+      return request('sesiones')
+    },
+    revokeOne(id: number): Promise<{ ok: true }> {
+      return request(`sesiones/${id}`, { method: 'DELETE' })
+    },
+    revokeOthers(): Promise<{ ok: true; cerradas: number }> {
+      return request('sesiones/otras', { method: 'DELETE' })
+    },
+  },
+
+  transferencias: {
+    list(): Promise<{ ok: true; transferencias: Transferencia[] }> {
+      return request('transferencias')
+    },
+    create(payload: {
+      monto: number
+      fecha: string
+      origen: MedioPago
+      destino: MedioPago
+      nota?: string | null
+    }): Promise<{ ok: true; id: number }> {
+      return request('transferencias', { method: 'POST', body: payload })
+    },
+    remove(id: number): Promise<{ ok: true }> {
+      return request(`transferencias/${id}`, { method: 'DELETE' })
+    },
+  },
+
+  recurrentes: {
+    list(): Promise<{ ok: true; recurrentes: Recurrente[] }> {
+      return request('recurrentes')
+    },
+    create(payload: {
+      nombre: string
+      tipo: Tipo
+      monto: number
+      categoria_id: number | null
+      medio_pago: MedioPago
+      dia_corte: number
+    }): Promise<{ ok: true; id: number }> {
+      return request('recurrentes', { method: 'POST', body: payload })
+    },
+    aplicar(id: number): Promise<{ ok: true; movimiento: Movimiento }> {
+      return request(`recurrentes/${id}/aplicar`, { method: 'POST' })
+    },
+    remove(id: number): Promise<{ ok: true }> {
+      return request(`recurrentes/${id}`, { method: 'DELETE' })
+    },
+  },
+
+  metas: {
+    list(): Promise<{ ok: true; metas: MetaAhorro[] }> {
+      return request('metas')
+    },
+    create(payload: {
+      nombre: string
+      monto_objetivo: number
+      monto_actual?: number
+      icono?: string
+      color?: string
+      fecha_limite?: string | null
+    }): Promise<{ ok: true; id: number }> {
+      return request('metas', { method: 'POST', body: payload })
+    },
+    update(
+      id: number,
+      payload: {
+        nombre?: string
+        monto_objetivo?: number
+        monto_actual?: number
+        icono?: string
+        color?: string
+        fecha_limite?: string | null
+      },
+    ): Promise<{ ok: true }> {
+      return request(`metas/${id}`, { method: 'PUT', body: payload })
+    },
+    abonar(id: number, monto: number): Promise<{ ok: true; monto_actual: number; completada: boolean }> {
+      return request(`metas/${id}/abonar`, { method: 'POST', body: { monto } })
+    },
+    retirar(id: number, monto: number): Promise<{ ok: true; monto_actual: number; completada: boolean }> {
+      return request(`metas/${id}/retirar`, { method: 'POST', body: { monto } })
+    },
+    remove(id: number): Promise<{ ok: true }> {
+      return request(`metas/${id}`, { method: 'DELETE' })
+    },
   },
 }

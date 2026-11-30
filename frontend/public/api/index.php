@@ -24,6 +24,7 @@ declare(strict_types=1);
  */
 
 require __DIR__ . '/db.php';
+require __DIR__ . '/mailer.php';
 
 header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
 header('Pragma: no-cache');
@@ -118,6 +119,9 @@ function kf_map_categoria(array $row): array
         'icono' => (string) ($row['icono'] ?? 'category'),
         'color' => (string) ($row['color'] ?? '#0F766E'),
         'es_gasto_hormiga' => (bool) (int) $row['es_gasto_hormiga'],
+        'presupuesto_mensual' => isset($row['presupuesto_mensual']) && $row['presupuesto_mensual'] !== null
+            ? round((float) $row['presupuesto_mensual'], 2)
+            : null,
         'activa' => (bool) (int) $row['activa'],
         'movimientos' => isset($row['movimientos']) ? (int) $row['movimientos'] : 0,
         'total' => isset($row['total']) ? round((float) $row['total'], 2) : 0.0,
@@ -128,13 +132,13 @@ function kf_map_categoria(array $row): array
 function kf_fetch_categoria(int $id, int $usuarioId): array
 {
     $stmt = kf_pdo()->prepare(
-        'SELECT c.id, c.nombre, c.tipo, c.icono, c.color, c.es_gasto_hormiga, c.activa, c.creado_en,
+        'SELECT c.id, c.nombre, c.tipo, c.icono, c.color, c.es_gasto_hormiga, c.presupuesto_mensual, c.activa, c.creado_en,
                 COUNT(m.id) AS movimientos,
                 COALESCE(SUM(m.monto), 0) AS total
            FROM categorias c
            LEFT JOIN movimientos m ON m.categoria_id = c.id AND m.usuario_id = c.usuario_id
           WHERE c.id = ? AND c.usuario_id = ?
-          GROUP BY c.id, c.nombre, c.tipo, c.icono, c.color, c.es_gasto_hormiga, c.activa, c.creado_en'
+          GROUP BY c.id, c.nombre, c.tipo, c.icono, c.color, c.es_gasto_hormiga, c.presupuesto_mensual, c.activa, c.creado_en'
     );
     $stmt->execute([$id, $usuarioId]);
     $row = $stmt->fetch();
@@ -148,6 +152,11 @@ function kf_fetch_categoria(int $id, int $usuarioId): array
 
 function kf_map_movimiento(array $row): array
 {
+    $comprobanteUrl = isset($row['comprobante_url']) && $row['comprobante_url'] !== '' ? (string) $row['comprobante_url'] : null;
+    if ($comprobanteUrl !== null && strpos($comprobanteUrl, '/finanzas/uploads/recibos/') === 0) {
+        $comprobanteUrl = '/finanzas/api/archivos/recibos/' . basename($comprobanteUrl);
+    }
+
     return [
         'id' => (int) $row['id'],
         'tipo' => (string) $row['tipo'],
@@ -162,6 +171,7 @@ function kf_map_movimiento(array $row): array
         'es_gasto_hormiga' => isset($row['es_gasto_hormiga']) ? (bool) (int) $row['es_gasto_hormiga'] : false,
         'medio_pago' => (string) $row['medio_pago'],
         'nota' => $row['nota'] !== null ? (string) $row['nota'] : null,
+        'comprobante_url' => $comprobanteUrl,
         'creado_en' => $row['creado_en'] ?? null,
     ];
 }
@@ -305,12 +315,16 @@ if ($uri === '/auth/register') {
 
     $data = kf_body();
     $nombre = trim((string) ($data['nombre'] ?? ''));
+    $email = kf_normalize_username((string) ($data['email'] ?? ''));
     $username = kf_normalize_username((string) ($data['username'] ?? ''));
     $pin = (string) ($data['pin'] ?? '');
     $avatarColor = trim((string) ($data['avatar_color'] ?? '#0F766E'));
 
     if ($nombre === '' || mb_strlen($nombre) > 100) {
         kf_error('El nombre es obligatorio (máximo 100 caracteres).', 422);
+    }
+    if (mb_strlen($email) > 120 || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        kf_error('Ingresa un correo electrónico válido.', 422);
     }
     if (!preg_match('/^[a-z0-9_.-]{3,60}$/', $username)) {
         kf_error('El usuario debe tener entre 3 y 60 caracteres (letras, números, ".", "_" o "-").', 422);
@@ -323,10 +337,11 @@ if ($uri === '/auth/register') {
     }
 
     $pdo = kf_pdo();
-    $check = $pdo->prepare('SELECT id FROM usuarios WHERE username = ? LIMIT 1');
-    $check->execute([$username]);
+    kf_ensure_avatar_column($pdo);
+    $check = $pdo->prepare('SELECT id FROM usuarios WHERE username = ? OR email = ? LIMIT 1');
+    $check->execute([$username, $email]);
     if ($check->fetch()) {
-        kf_error('Ese nombre de usuario ya está registrado. Elige otro.', 409);
+        kf_error('Ese usuario o correo ya está registrado.', 409);
     }
 
     $pinHash = password_hash($pin, PASSWORD_DEFAULT);
@@ -334,10 +349,10 @@ if ($uri === '/auth/register') {
     $pdo->beginTransaction();
     try {
         $stmt = $pdo->prepare(
-            'INSERT INTO usuarios (nombre, username, pin_hash, avatar_color, tema_preferido, color_acento)
-             VALUES (?, ?, ?, ?, ?, ?)'
+            'INSERT INTO usuarios (nombre, username, email, pin_hash, avatar_color, tema_preferido, color_acento)
+             VALUES (?, ?, ?, ?, ?, ?, ?)'
         );
-        $stmt->execute([$nombre, $username, $pinHash, $avatarColor, 'system', $avatarColor]);
+        $stmt->execute([$nombre, $username, $email, $pinHash, $avatarColor, 'system', $avatarColor]);
         $usuarioId = (int) $pdo->lastInsertId();
 
         kf_seed_default_categories($pdo, $usuarioId);
@@ -350,7 +365,7 @@ if ($uri === '/auth/register') {
     kf_create_session($usuarioId);
 
     $stmt = $pdo->prepare(
-        'SELECT id, nombre, username, avatar_color, tema_preferido, color_acento, creado_en
+        'SELECT id, nombre, username, email, avatar_color, avatar_url, tema_preferido, color_acento, creado_en
            FROM usuarios WHERE id = ?'
     );
     $stmt->execute([$usuarioId]);
@@ -369,20 +384,22 @@ if ($uri === '/auth/login') {
     $pin = (string) ($data['pin'] ?? '');
 
     if ($username === '' || $pin === '') {
-        kf_error('Ingresa tu usuario y PIN/contraseña.', 422);
+        kf_error('Ingresa tu usuario o correo y PIN/contraseña.', 422);
     }
 
-    $stmt = kf_pdo()->prepare(
-        'SELECT id, nombre, username, pin_hash, avatar_color, tema_preferido, color_acento, creado_en
+    $pdo = kf_pdo();
+    kf_ensure_avatar_column($pdo);
+    $stmt = $pdo->prepare(
+        'SELECT id, nombre, username, email, pin_hash, avatar_color, avatar_url, tema_preferido, color_acento, creado_en
            FROM usuarios
-          WHERE username = ?
+          WHERE username = ? OR email = ?
           LIMIT 1'
     );
-    $stmt->execute([$username]);
+    $stmt->execute([$username, $username]);
     $row = $stmt->fetch();
 
     if (!is_array($row) || !password_verify($pin, (string) $row['pin_hash'])) {
-        kf_error('Usuario o PIN/contraseña incorrectos.', 401);
+        kf_error('Usuario/correo o PIN/contraseña incorrectos.', 401);
     }
 
     kf_create_session((int) $row['id']);
@@ -397,6 +414,108 @@ if ($uri === '/auth/logout') {
 
     kf_destroy_session();
     kf_json(['ok' => true]);
+}
+
+if ($uri === '/auth/forgot-password') {
+    if ($method !== 'POST') {
+        kf_error('Método no permitido.', 405);
+    }
+
+    $data = kf_body();
+    $email = kf_normalize_username((string) ($data['email'] ?? $data['username'] ?? ''));
+    if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        kf_error('Ingresa un correo electrónico válido.', 422);
+    }
+
+    $pdo = kf_pdo();
+    kf_ensure_avatar_column($pdo);
+    $stmt = $pdo->prepare('SELECT id, nombre, username, email, pin_hash FROM usuarios WHERE email = ? OR username = ? LIMIT 1');
+    $stmt->execute([$email, $email]);
+    $row = $stmt->fetch();
+
+    if (is_array($row)) {
+        $destEmail = !empty($row['email']) ? (string) $row['email'] : (string) $row['username'];
+        if (filter_var($destEmail, FILTER_VALIDATE_EMAIL)) {
+            $jwt = kf_jwt_encode([
+                'sub' => (int) $row['id'],
+                'email' => $destEmail,
+                'purpose' => 'reset_pin',
+                'pvh' => substr(hash('sha256', (string) $row['pin_hash']), 0, 12),
+            ], 900);
+
+            $scheme = kf_is_https() ? 'https' : 'http';
+            $host = $_SERVER['HTTP_HOST'] ?? 'kevscl.com';
+            $resetUrl = $scheme . '://' . $host . '/finanzas/reset-password?token=' . urlencode($jwt);
+
+            kf_send_reset_email($destEmail, (string) $row['nombre'], $resetUrl);
+        }
+    }
+
+    kf_json([
+        'ok' => true,
+        'message' => 'Si el correo está registrado, recibirás un enlace de recuperación válido por 15 minutos.',
+    ]);
+}
+
+if ($uri === '/auth/reset-password') {
+    if ($method !== 'POST') {
+        kf_error('Método no permitido.', 405);
+    }
+
+    $data = kf_body();
+    $token = trim((string) ($data['token'] ?? ''));
+    $pinNuevo = (string) ($data['pin_nuevo'] ?? '');
+
+    if ($token === '') {
+        kf_error('Token de recuperación faltante.', 422);
+    }
+    if (mb_strlen($pinNuevo) < 4 || mb_strlen($pinNuevo) > 64) {
+        kf_error('El nuevo PIN/contraseña debe tener entre 4 y 64 caracteres.', 422);
+    }
+
+    $claims = kf_jwt_decode($token);
+    if ($claims === null || ($claims['purpose'] ?? '') !== 'reset_pin') {
+        kf_error('El enlace de recuperación es inválido o ya expiró.', 400);
+    }
+
+    $uid = (int) ($claims['sub'] ?? 0);
+    $pvh = (string) ($claims['pvh'] ?? '');
+    if ($uid <= 0 || $pvh === '') {
+        kf_error('Token de recuperación inválido.', 400);
+    }
+
+    $pdo = kf_pdo();
+    $stmt = $pdo->prepare('SELECT id, pin_hash FROM usuarios WHERE id = ? LIMIT 1');
+    $stmt->execute([$uid]);
+    $row = $stmt->fetch();
+
+    if (!is_array($row)) {
+        kf_error('Usuario no encontrado.', 404);
+    }
+
+    $expectedPvh = substr(hash('sha256', (string) $row['pin_hash']), 0, 12);
+    if (!hash_equals($expectedPvh, $pvh)) {
+        kf_error('Este enlace ya fue utilizado. Solicita uno nuevo si lo necesitas.', 400);
+    }
+
+    $newHash = password_hash($pinNuevo, PASSWORD_DEFAULT);
+    $pdo->prepare('UPDATE usuarios SET pin_hash = ? WHERE id = ?')->execute([$newHash, $uid]);
+
+    $cerrarSesiones = !array_key_exists('cerrar_sesiones', $data) || !empty($data['cerrar_sesiones']);
+    $cerradas = 0;
+    if ($cerrarSesiones) {
+        $delStmt = $pdo->prepare('DELETE FROM sesiones WHERE usuario_id = ?');
+        $delStmt->execute([$uid]);
+        $cerradas = $delStmt->rowCount();
+    }
+
+    kf_json([
+        'ok' => true,
+        'cerradas' => $cerradas,
+        'message' => $cerrarSesiones
+            ? 'Tu PIN/contraseña se actualizó y se cerraron tus demás sesiones.'
+            : 'Tu PIN/contraseña se actualizó manteniendo tus sesiones abiertas.',
+    ]);
 }
 
 // ---------------------------------------------------------------------------
@@ -433,11 +552,28 @@ if ($uri === '/perfil') {
             kf_error('El usuario debe tener entre 3 y 60 caracteres (letras, números, ".", "_" o "-").', 422);
         }
 
+        $email = array_key_exists('email', $data)
+            ? kf_normalize_username((string) $data['email'])
+            : ($currentUser['email'] ?? null);
+        if ($email !== null && $email !== '' && (mb_strlen($email) > 120 || !filter_var($email, FILTER_VALIDATE_EMAIL))) {
+            kf_error('Ingresa un correo electrónico válido.', 422);
+        }
+        if ($email === '') {
+            $email = null;
+        }
+
         if ($username !== $currentUser['username']) {
             $check = $pdo->prepare('SELECT id FROM usuarios WHERE username = ? AND id <> ? LIMIT 1');
             $check->execute([$username, $usuarioId]);
             if ($check->fetch()) {
                 kf_error('Ese nombre de usuario ya está en uso.', 409);
+            }
+        }
+        if ($email !== null && $email !== ($currentUser['email'] ?? null)) {
+            $check = $pdo->prepare('SELECT id FROM usuarios WHERE email = ? AND id <> ? LIMIT 1');
+            $check->execute([$email, $usuarioId]);
+            if ($check->fetch()) {
+                kf_error('Ese correo electrónico ya está en uso.', 409);
             }
         }
 
@@ -485,21 +621,121 @@ if ($uri === '/perfil') {
         if ($newPinHash !== null) {
             $stmt = $pdo->prepare(
                 'UPDATE usuarios
-                    SET nombre = ?, username = ?, avatar_color = ?, tema_preferido = ?, color_acento = ?, pin_hash = ?
+                    SET nombre = ?, username = ?, email = ?, avatar_color = ?, tema_preferido = ?, color_acento = ?, pin_hash = ?
                   WHERE id = ?'
             );
-            $stmt->execute([$nombre, $username, $avatarColor, $tema, $acento, $newPinHash, $usuarioId]);
+            $stmt->execute([$nombre, $username, $email, $avatarColor, $tema, $acento, $newPinHash, $usuarioId]);
         } else {
             $stmt = $pdo->prepare(
                 'UPDATE usuarios
-                    SET nombre = ?, username = ?, avatar_color = ?, tema_preferido = ?, color_acento = ?
+                    SET nombre = ?, username = ?, email = ?, avatar_color = ?, tema_preferido = ?, color_acento = ?
                   WHERE id = ?'
             );
-            $stmt->execute([$nombre, $username, $avatarColor, $tema, $acento, $usuarioId]);
+            $stmt->execute([$nombre, $username, $email, $avatarColor, $tema, $acento, $usuarioId]);
         }
 
         $stmt = $pdo->prepare(
-            'SELECT id, nombre, username, avatar_color, tema_preferido, color_acento, creado_en
+            'SELECT id, nombre, username, email, avatar_color, avatar_url, tema_preferido, color_acento, creado_en
+               FROM usuarios WHERE id = ?'
+        );
+        $stmt->execute([$usuarioId]);
+
+        kf_json(['ok' => true, 'usuario' => kf_map_usuario($stmt->fetch())]);
+    }
+
+    kf_error('Método no permitido.', 405);
+}
+
+// ---------------------------------------------------------------------------
+//  /perfil/avatar
+// ---------------------------------------------------------------------------
+
+if ($uri === '/perfil/avatar') {
+    $uploadBase = dirname(__DIR__) . '/uploads/avatars';
+
+    $deleteOldAvatar = static function (?string $url) use ($uploadBase): void {
+        if (!$url) {
+            return;
+        }
+        $basename = basename(parse_url($url, PHP_URL_PATH) ?: '');
+        if ($basename !== '' && preg_match('/^u\d+_[a-f0-9]+\.(jpg|png|webp)$/', $basename)) {
+            $oldPath = $uploadBase . '/' . $basename;
+            if (is_file($oldPath)) {
+                @unlink($oldPath);
+            }
+        }
+    };
+
+    if ($method === 'POST') {
+        if (!isset($_FILES['avatar']) || !is_array($_FILES['avatar'])) {
+            kf_error('No se recibió ninguna imagen.', 422);
+        }
+
+        $file = $_FILES['avatar'];
+        if (($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+            kf_error('Error al subir la imagen.', 422);
+        }
+
+        $size = (int) ($file['size'] ?? 0);
+        if ($size <= 0 || $size > 2 * 1024 * 1024) {
+            kf_error('La imagen debe pesar máximo 2 MB.', 422);
+        }
+
+        $tmp = (string) ($file['tmp_name'] ?? '');
+        $finfo = new finfo(FILEINFO_MIME_TYPE);
+        $mime = $finfo->file($tmp);
+
+        $extMap = [
+            'image/jpeg' => 'jpg',
+            'image/png' => 'png',
+            'image/webp' => 'webp',
+        ];
+        if (!is_string($mime) || !isset($extMap[$mime])) {
+            kf_error('Formato no válido. Usa JPG, PNG o WebP.', 422);
+        }
+
+        if (@getimagesize($tmp) === false) {
+            kf_error('El archivo no es una imagen válida.', 422);
+        }
+
+        if (!is_dir($uploadBase) && !mkdir($uploadBase, 0755, true) && !is_dir($uploadBase)) {
+            kf_error('No se pudo crear el directorio de avatares.', 500);
+        }
+
+        $uploadsRoot = dirname($uploadBase);
+        $htaccessPath = $uploadsRoot . '/.htaccess';
+        @file_put_contents($htaccessPath, "Require all denied\n");
+
+        $filename = sprintf('u%d_%s.%s', $usuarioId, bin2hex(random_bytes(8)), $extMap[$mime]);
+        $dest = $uploadBase . '/' . $filename;
+
+        if (!move_uploaded_file($tmp, $dest)) {
+            kf_error('No se pudo guardar la imagen en el servidor.', 500);
+        }
+
+        $deleteOldAvatar($currentUser['avatar_url'] ?? null);
+        $avatarUrl = '/finanzas/api/archivos/avatars/' . $filename;
+
+        $pdo = kf_pdo();
+        $pdo->prepare('UPDATE usuarios SET avatar_url = ? WHERE id = ?')->execute([$avatarUrl, $usuarioId]);
+
+        $stmt = $pdo->prepare(
+            'SELECT id, nombre, username, avatar_color, avatar_url, tema_preferido, color_acento, creado_en
+               FROM usuarios WHERE id = ?'
+        );
+        $stmt->execute([$usuarioId]);
+
+        kf_json(['ok' => true, 'usuario' => kf_map_usuario($stmt->fetch())]);
+    }
+
+    if ($method === 'DELETE') {
+        $deleteOldAvatar($currentUser['avatar_url'] ?? null);
+
+        $pdo = kf_pdo();
+        $pdo->prepare('UPDATE usuarios SET avatar_url = NULL WHERE id = ?')->execute([$usuarioId]);
+
+        $stmt = $pdo->prepare(
+            'SELECT id, nombre, username, avatar_color, avatar_url, tema_preferido, color_acento, creado_en
                FROM usuarios WHERE id = ?'
         );
         $stmt->execute([$usuarioId]);
@@ -517,13 +753,13 @@ if ($uri === '/perfil') {
 if ($uri === '/categorias') {
     if ($method === 'GET') {
         $stmt = kf_pdo()->prepare(
-            "SELECT c.id, c.nombre, c.tipo, c.icono, c.color, c.es_gasto_hormiga, c.activa, c.creado_en,
+            "SELECT c.id, c.nombre, c.tipo, c.icono, c.color, c.es_gasto_hormiga, c.presupuesto_mensual, c.activa, c.creado_en,
                     COUNT(m.id) AS movimientos,
                     COALESCE(SUM(m.monto), 0) AS total
                FROM categorias c
                LEFT JOIN movimientos m ON m.categoria_id = c.id AND m.usuario_id = c.usuario_id
               WHERE c.usuario_id = ?
-              GROUP BY c.id, c.nombre, c.tipo, c.icono, c.color, c.es_gasto_hormiga, c.activa, c.creado_en
+              GROUP BY c.id, c.nombre, c.tipo, c.icono, c.color, c.es_gasto_hormiga, c.presupuesto_mensual, c.activa, c.creado_en
               ORDER BY FIELD(c.tipo, 'ingreso', 'egreso'), c.nombre ASC"
         );
         $stmt->execute([$usuarioId]);
@@ -555,14 +791,21 @@ if ($uri === '/categorias') {
         }
 
         $hormiga = ($tipo === 'egreso' && !empty($data['es_gasto_hormiga'])) ? 1 : 0;
+        $presupuesto = null;
+        if ($tipo === 'egreso' && isset($data['presupuesto_mensual']) && $data['presupuesto_mensual'] !== '' && $data['presupuesto_mensual'] !== null) {
+            $pVal = round((float) $data['presupuesto_mensual'], 2);
+            if ($pVal > 0) {
+                $presupuesto = $pVal;
+            }
+        }
         $activa = array_key_exists('activa', $data) ? (!empty($data['activa']) ? 1 : 0) : 1;
 
         try {
             $stmt = kf_pdo()->prepare(
-                'INSERT INTO categorias (usuario_id, nombre, tipo, icono, color, es_gasto_hormiga, activa)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)'
+                'INSERT INTO categorias (usuario_id, nombre, tipo, icono, color, es_gasto_hormiga, presupuesto_mensual, activa)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
             );
-            $stmt->execute([$usuarioId, $nombre, $tipo, $icono, $color, $hormiga, $activa]);
+            $stmt->execute([$usuarioId, $nombre, $tipo, $icono, $color, $hormiga, $presupuesto, $activa]);
         } catch (PDOException $e) {
             if ($e->getCode() === '23000') {
                 kf_error('Ya existe una categoría con ese nombre.', 409);
@@ -645,6 +888,19 @@ if (preg_match('#^/categorias/(\d+)$#', $uri, $matches)) {
         if ($tipo === 'ingreso') {
             $hormiga = 0;
         }
+        $presupuesto = $current['presupuesto_mensual'] ?? null;
+        if (array_key_exists('presupuesto_mensual', $data)) {
+            $rawP = $data['presupuesto_mensual'];
+            if ($rawP === null || $rawP === '') {
+                $presupuesto = null;
+            } else {
+                $pVal = round((float) $rawP, 2);
+                $presupuesto = $pVal > 0 ? $pVal : null;
+            }
+        }
+        if ($tipo === 'ingreso') {
+            $presupuesto = null;
+        }
         $activa = array_key_exists('activa', $data)
             ? (!empty($data['activa']) ? 1 : 0)
             : ($current['activa'] ? 1 : 0);
@@ -652,10 +908,10 @@ if (preg_match('#^/categorias/(\d+)$#', $uri, $matches)) {
         try {
             $stmt = kf_pdo()->prepare(
                 'UPDATE categorias
-                    SET nombre = ?, tipo = ?, icono = ?, color = ?, es_gasto_hormiga = ?, activa = ?
+                    SET nombre = ?, tipo = ?, icono = ?, color = ?, es_gasto_hormiga = ?, presupuesto_mensual = ?, activa = ?
                   WHERE id = ? AND usuario_id = ?'
             );
-            $stmt->execute([$nombre, $tipo, $icono, $color, $hormiga, $activa, $catId, $usuarioId]);
+            $stmt->execute([$nombre, $tipo, $icono, $color, $hormiga, $presupuesto, $activa, $catId, $usuarioId]);
         } catch (PDOException $e) {
             if ($e->getCode() === '23000') {
                 kf_error('Ya existe una categoría con ese nombre.', 409);
@@ -667,6 +923,9 @@ if (preg_match('#^/categorias/(\d+)$#', $uri, $matches)) {
     }
 
     if ($method === 'DELETE') {
+        if (empty($currentUser['puede_eliminar_categorias'])) {
+            kf_error('Solo el administrador puede eliminar categorías. Puedes desactivarlas con el interruptor.', 403);
+        }
         $stmt = kf_pdo()->prepare('DELETE FROM categorias WHERE id = ? AND usuario_id = ?');
         $stmt->execute([$catId, $usuarioId]);
 
@@ -740,8 +999,8 @@ if ($uri === '/movimientos') {
         }
 
         $where = implode(' AND ', $conditions);
-        $limit = max(1, min(1000, (int) ($_GET['limit'] ?? 200)));
-        $offset = max(0, (int) ($_GET['offset'] ?? 0));
+        $limit = max(1, min(1000, (int) ($_GET['limit'] ?? 50)));
+        $cursorRaw = trim((string) ($_GET['cursor'] ?? ''));
 
         $pdo = kf_pdo();
 
@@ -756,27 +1015,53 @@ if ($uri === '/movimientos') {
         $countStmt->execute($params);
         $agg = $countStmt->fetch() ?: ['total' => 0, 'ingresos' => 0, 'egresos' => 0];
 
+        $listWhere = $where;
+        $listParams = $params;
+        if ($cursorRaw !== '') {
+            $decoded = kf_decode_cursor($cursorRaw);
+            if ($decoded === null) {
+                kf_error('Cursor de paginación inválido.', 400);
+            }
+            $listWhere .= ' AND (m.fecha < ? OR (m.fecha = ? AND m.id < ?))';
+            $listParams[] = $decoded['fecha'];
+            $listParams[] = $decoded['fecha'];
+            $listParams[] = $decoded['id'];
+        }
+
+        $fetchLimit = $limit + 1;
         $listStmt = $pdo->prepare(
             "SELECT m.*, c.nombre AS categoria_nombre, c.icono AS categoria_icono,
                     c.color AS categoria_color, c.es_gasto_hormiga
                FROM movimientos m
                LEFT JOIN categorias c ON c.id = m.categoria_id AND c.usuario_id = m.usuario_id
-              WHERE {$where}
+              WHERE {$listWhere}
               ORDER BY m.fecha DESC, m.id DESC
-              LIMIT {$limit} OFFSET {$offset}"
+              LIMIT {$fetchLimit}"
         );
-        $listStmt->execute($params);
+        $listStmt->execute($listParams);
+        $rows = $listStmt->fetchAll();
+
+        $hasMore = count($rows) > $limit;
+        if ($hasMore) {
+            array_pop($rows);
+        }
+        $nextCursor = null;
+        if ($hasMore && !empty($rows)) {
+            $last = $rows[count($rows) - 1];
+            $nextCursor = kf_encode_cursor((string) $last['fecha'], (int) $last['id']);
+        }
 
         kf_json([
             'ok' => true,
-            'movimientos' => array_map('kf_map_movimiento', $listStmt->fetchAll()),
+            'movimientos' => array_map('kf_map_movimiento', $rows),
             'total' => (int) $agg['total'],
             'totales' => [
                 'ingresos' => kf_money($agg['ingresos']),
                 'egresos' => kf_money($agg['egresos']),
             ],
             'limit' => $limit,
-            'offset' => $offset,
+            'has_more' => $hasMore,
+            'next_cursor' => $nextCursor,
             'periodos' => kf_periodos($usuarioId),
         ]);
     }
@@ -805,6 +1090,101 @@ if ($uri === '/movimientos') {
             'ok' => true,
             'movimiento' => kf_fetch_movimiento((int) kf_pdo()->lastInsertId(), $usuarioId),
         ], 201);
+    }
+
+    kf_error('Método no permitido.', 405);
+}
+
+if ($uri === '/movimientos/plantillas' && $method === 'GET') {
+    $stmt = kf_pdo()->prepare(
+        "SELECT m.tipo, m.monto, m.categoria_id, m.medio_pago, m.nota,
+                c.nombre AS categoria, c.icono AS categoria_icono, c.color AS categoria_color,
+                COUNT(*) AS usos, MAX(m.fecha) AS ultima_fecha
+           FROM movimientos m
+           LEFT JOIN categorias c ON c.id = m.categoria_id AND c.usuario_id = m.usuario_id
+          WHERE m.usuario_id = ?
+          GROUP BY m.tipo, m.monto, m.categoria_id, m.medio_pago, m.nota, c.nombre, c.icono, c.color
+          ORDER BY usos DESC, ultima_fecha DESC
+          LIMIT 6"
+    );
+    $stmt->execute([$usuarioId]);
+
+    $plantillas = array_map(static function (array $row): array {
+        return [
+            'tipo' => (string) $row['tipo'],
+            'monto' => round((float) $row['monto'], 2),
+            'categoria_id' => $row['categoria_id'] !== null ? (int) $row['categoria_id'] : null,
+            'categoria' => $row['categoria'] ?? null,
+            'categoria_icono' => $row['categoria_icono'] ?? null,
+            'categoria_color' => $row['categoria_color'] ?? null,
+            'medio_pago' => (string) $row['medio_pago'],
+            'nota' => $row['nota'] !== null ? (string) $row['nota'] : null,
+        ];
+    }, $stmt->fetchAll());
+
+    kf_json(['ok' => true, 'plantillas' => $plantillas]);
+}
+
+if (preg_match('#^/movimientos/(\d+)/comprobante$#', $uri, $matches)) {
+    $movId = (int) $matches[1];
+    $current = kf_fetch_movimiento($movId, $usuarioId);
+    $uploadBase = dirname(__DIR__) . '/uploads/recibos';
+
+    $deleteOldReceipt = static function (?string $url) use ($uploadBase): void {
+        if (!$url) {
+            return;
+        }
+        $basename = basename(parse_url($url, PHP_URL_PATH) ?: '');
+        if ($basename !== '' && preg_match('/^r\d+_[a-f0-9]+\.(jpg|png|webp)$/', $basename)) {
+            $oldPath = $uploadBase . '/' . $basename;
+            if (is_file($oldPath)) {
+                @unlink($oldPath);
+            }
+        }
+    };
+
+    if ($method === 'POST') {
+        if (!isset($_FILES['comprobante']) || !is_array($_FILES['comprobante'])) {
+            kf_error('No se recibió ninguna imagen.', 422);
+        }
+        $file = $_FILES['comprobante'];
+        if (($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+            kf_error('Error al subir el comprobante.', 422);
+        }
+        $size = (int) ($file['size'] ?? 0);
+        if ($size <= 0 || $size > 3 * 1024 * 1024) {
+            kf_error('El comprobante debe pesar máximo 3 MB.', 422);
+        }
+        $tmp = (string) ($file['tmp_name'] ?? '');
+        $finfo = new finfo(FILEINFO_MIME_TYPE);
+        $mime = $finfo->file($tmp);
+        $extMap = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp'];
+        if (!is_string($mime) || !isset($extMap[$mime]) || @getimagesize($tmp) === false) {
+            kf_error('Formato no válido. Usa JPG, PNG o WebP.', 422);
+        }
+        if (!is_dir($uploadBase) && !mkdir($uploadBase, 0755, true) && !is_dir($uploadBase)) {
+            kf_error('No se pudo crear el directorio de recibos.', 500);
+        }
+        $uploadsRoot = dirname($uploadBase);
+        $htaccessPath = $uploadsRoot . '/.htaccess';
+        @file_put_contents($htaccessPath, "Require all denied\n");
+        $filename = sprintf('r%d_%s.%s', $usuarioId, bin2hex(random_bytes(8)), $extMap[$mime]);
+        if (!move_uploaded_file($tmp, $uploadBase . '/' . $filename)) {
+            kf_error('No se pudo guardar el comprobante.', 500);
+        }
+        $deleteOldReceipt($current['comprobante_url'] ?? null);
+        $url = '/finanzas/api/archivos/recibos/' . $filename;
+        kf_pdo()->prepare('UPDATE movimientos SET comprobante_url = ? WHERE id = ? AND usuario_id = ?')
+            ->execute([$url, $movId, $usuarioId]);
+
+        kf_json(['ok' => true, 'movimiento' => kf_fetch_movimiento($movId, $usuarioId)]);
+    }
+
+    if ($method === 'DELETE') {
+        $deleteOldReceipt($current['comprobante_url'] ?? null);
+        kf_pdo()->prepare('UPDATE movimientos SET comprobante_url = NULL WHERE id = ? AND usuario_id = ?')
+            ->execute([$movId, $usuarioId]);
+        kf_json(['ok' => true, 'movimiento' => kf_fetch_movimiento($movId, $usuarioId)]);
     }
 
     kf_error('Método no permitido.', 405);
@@ -864,12 +1244,28 @@ if (preg_match('#^/movimientos/(\d+)$#', $uri, $matches)) {
 
 if ($uri === '/resumen' && $method === 'GET') {
     $periodo = trim((string) ($_GET['periodo'] ?? 'all'));
+    $quincena = trim((string) ($_GET['quincena'] ?? 'all'));
 
     $where = 'm.usuario_id = ?';
     $params = [$usuarioId];
+    $tWhere = 't.usuario_id = ?';
+    $tParams = [$usuarioId];
+
     if ($periodo !== '' && $periodo !== 'all') {
         $where .= ' AND m.periodo = ?';
         $params[] = $periodo;
+        $tWhere .= ' AND t.periodo = ?';
+        $tParams[] = $periodo;
+    }
+
+    if (in_array($quincena, ['Quincena 1', 'Quincena 2'], true)) {
+        $where .= ' AND m.quincena = ?';
+        $params[] = $quincena;
+        if ($quincena === 'Quincena 1') {
+            $tWhere .= ' AND DAY(t.fecha) <= 15';
+        } else {
+            $tWhere .= ' AND DAY(t.fecha) > 15';
+        }
     }
 
     $pdo = kf_pdo();
@@ -916,15 +1312,33 @@ if ($uri === '/resumen' && $method === 'GET') {
         ];
     }
 
+    // Ajustar saldos por medio de pago con transferencias (sin afectar ingresos/egresos)
+    $tStmt = $pdo->prepare(
+        "SELECT t.origen, t.destino, SUM(t.monto) AS total
+           FROM transferencias t
+          WHERE {$tWhere}
+          GROUP BY t.origen, t.destino"
+    );
+    $tStmt->execute($tParams);
+    $transfAdj = [];
+    foreach ($tStmt->fetchAll() as $tRow) {
+        $amt = round((float) $tRow['total'], 2);
+        $orig = (string) $tRow['origen'];
+        $dest = (string) $tRow['destino'];
+        $transfAdj[$orig] = ($transfAdj[$orig] ?? 0.0) - $amt;
+        $transfAdj[$dest] = ($transfAdj[$dest] ?? 0.0) + $amt;
+    }
+
     $medios = [];
     foreach (KF_MEDIOS as $nombreMedio) {
         $ing = $mediosMap[$nombreMedio]['ingresos'] ?? 0.0;
         $egr = $mediosMap[$nombreMedio]['egresos'] ?? 0.0;
+        $adj = $transfAdj[$nombreMedio] ?? 0.0;
         $medios[] = [
             'medio_pago' => $nombreMedio,
             'ingresos' => $ing,
             'egresos' => $egr,
-            'balance' => round($ing - $egr, 2),
+            'balance' => round($ing - $egr + $adj, 2),
             'pct_gasto' => kf_pct($egr, $egresos),
         ];
     }
@@ -936,11 +1350,12 @@ if ($uri === '/resumen' && $method === 'GET') {
                 COALESCE(c.icono, 'category') AS icono,
                 COALESCE(c.color, '#64748B') AS color,
                 COALESCE(c.es_gasto_hormiga, 0) AS es_gasto_hormiga,
+                c.presupuesto_mensual,
                 SUM(m.monto) AS total
            FROM movimientos m
            LEFT JOIN categorias c ON c.id = m.categoria_id AND c.usuario_id = m.usuario_id
           WHERE {$where} AND m.tipo = 'egreso'
-          GROUP BY c.id, c.nombre, c.icono, c.color, c.es_gasto_hormiga
+          GROUP BY c.id, c.nombre, c.icono, c.color, c.es_gasto_hormiga, c.presupuesto_mensual
           ORDER BY total DESC"
     );
     $stmt->execute($params);
@@ -948,6 +1363,7 @@ if ($uri === '/resumen' && $method === 'GET') {
     $categorias = [];
     foreach ($stmt->fetchAll() as $row) {
         $totalCat = round((float) $row['total'], 2);
+        $presupuesto = $row['presupuesto_mensual'] !== null ? round((float) $row['presupuesto_mensual'], 2) : null;
         $categorias[] = [
             'id' => $row['id'] !== null ? (int) $row['id'] : null,
             'nombre' => (string) $row['nombre'],
@@ -956,6 +1372,7 @@ if ($uri === '/resumen' && $method === 'GET') {
             'total' => $totalCat,
             'pct' => kf_pct($totalCat, $egresos),
             'es_gasto_hormiga' => (bool) (int) $row['es_gasto_hormiga'],
+            'presupuesto_mensual' => $presupuesto,
         ];
     }
 
@@ -1000,6 +1417,7 @@ if ($uri === '/resumen' && $method === 'GET') {
     kf_json([
         'ok' => true,
         'periodo' => $periodo,
+        'quincena' => $quincena,
         'totales' => [
             'ingresos' => $ingresos,
             'egresos' => $egresos,
@@ -1016,6 +1434,450 @@ if ($uri === '/resumen' && $method === 'GET') {
         'serie' => $serie,
         'periodos' => kf_periodos($usuarioId),
     ]);
+}
+
+// ---------------------------------------------------------------------------
+//  /sesiones y /sesiones/otras
+// ---------------------------------------------------------------------------
+
+if ($uri === '/sesiones' && $method === 'GET') {
+    $currentHash = kf_current_token_hash();
+    $stmt = kf_pdo()->prepare(
+        'SELECT id, token_hash, user_agent, expira_en, creado_en
+           FROM sesiones
+          WHERE usuario_id = ? AND expira_en > NOW()
+          ORDER BY creado_en DESC'
+    );
+    $stmt->execute([$usuarioId]);
+
+    $sesiones = array_map(static function (array $row) use ($currentHash): array {
+        return [
+            'id' => (int) $row['id'],
+            'user_agent' => (string) ($row['user_agent'] ?? 'Navegador desconocido'),
+            'es_actual' => $currentHash !== null && hash_equals($currentHash, (string) $row['token_hash']),
+            'expira_en' => (string) $row['expira_en'],
+            'creado_en' => (string) $row['creado_en'],
+        ];
+    }, $stmt->fetchAll());
+
+    kf_json(['ok' => true, 'sesiones' => $sesiones]);
+}
+
+if ($uri === '/sesiones/otras' && $method === 'DELETE') {
+    $currentHash = kf_current_token_hash();
+    if ($currentHash !== null) {
+        $stmt = kf_pdo()->prepare('DELETE FROM sesiones WHERE usuario_id = ? AND token_hash <> ?');
+        $stmt->execute([$usuarioId, $currentHash]);
+    } else {
+        $stmt = kf_pdo()->prepare('DELETE FROM sesiones WHERE usuario_id = ?');
+        $stmt->execute([$usuarioId]);
+    }
+
+    kf_json(['ok' => true, 'cerradas' => $stmt->rowCount()]);
+}
+
+if (preg_match('#^/sesiones/(\d+)$#', $uri, $matches) && $method === 'DELETE') {
+    $stmt = kf_pdo()->prepare('DELETE FROM sesiones WHERE id = ? AND usuario_id = ?');
+    $stmt->execute([(int) $matches[1], $usuarioId]);
+    if ($stmt->rowCount() === 0) {
+        kf_error('Sesión no encontrada.', 404);
+    }
+    kf_json(['ok' => true]);
+}
+
+// ---------------------------------------------------------------------------
+//  /transferencias y /transferencias/{id}
+// ---------------------------------------------------------------------------
+
+if ($uri === '/transferencias') {
+    if ($method === 'GET') {
+        $stmt = kf_pdo()->prepare(
+            'SELECT id, monto, fecha, periodo, origen, destino, nota, creado_en
+               FROM transferencias
+              WHERE usuario_id = ?
+              ORDER BY fecha DESC, id DESC
+              LIMIT 100'
+        );
+        $stmt->execute([$usuarioId]);
+        $rows = array_map(static fn (array $r): array => [
+            'id' => (int) $r['id'],
+            'monto' => round((float) $r['monto'], 2),
+            'fecha' => (string) $r['fecha'],
+            'periodo' => (string) $r['periodo'],
+            'origen' => (string) $r['origen'],
+            'destino' => (string) $r['destino'],
+            'nota' => $r['nota'] !== null ? (string) $r['nota'] : null,
+            'creado_en' => (string) $r['creado_en'],
+        ], $stmt->fetchAll());
+
+        kf_json(['ok' => true, 'transferencias' => $rows]);
+    }
+
+    if ($method === 'POST') {
+        $data = kf_body();
+        $monto = round((float) ($data['monto'] ?? 0), 2);
+        $fecha = (string) ($data['fecha'] ?? date('Y-m-d'));
+        $origen = (string) ($data['origen'] ?? '');
+        $destino = (string) ($data['destino'] ?? '');
+        $nota = trim((string) ($data['nota'] ?? '')) ?: null;
+
+        if ($monto <= 0) {
+            kf_error('El monto debe ser mayor a 0.', 422);
+        }
+        if (!kf_valid_date($fecha)) {
+            kf_error('Fecha inválida.', 422);
+        }
+        if (!in_array($origen, KF_MEDIOS, true) || !in_array($destino, KF_MEDIOS, true)) {
+            kf_error('Medios de pago inválidos.', 422);
+        }
+        if ($origen === $destino) {
+            kf_error('El origen y el destino deben ser distintos.', 422);
+        }
+
+        $periodo = kf_periodo_from_date($fecha);
+        $pdo = kf_pdo();
+        $stmt = $pdo->prepare(
+            'INSERT INTO transferencias (usuario_id, monto, fecha, periodo, origen, destino, nota)
+             VALUES (?, ?, ?, ?, ?, ?, ?)'
+        );
+        $stmt->execute([$usuarioId, $monto, $fecha, $periodo, $origen, $destino, $nota]);
+
+        kf_json(['ok' => true, 'id' => (int) $pdo->lastInsertId()], 201);
+    }
+
+    kf_error('Método no permitido.', 405);
+}
+
+if (preg_match('#^/transferencias/(\d+)$#', $uri, $matches) && $method === 'DELETE') {
+    $stmt = kf_pdo()->prepare('DELETE FROM transferencias WHERE id = ? AND usuario_id = ?');
+    $stmt->execute([(int) $matches[1], $usuarioId]);
+    if ($stmt->rowCount() === 0) {
+        kf_error('Transferencia no encontrada.', 404);
+    }
+    kf_json(['ok' => true]);
+}
+
+// ---------------------------------------------------------------------------
+//  /recurrentes, /recurrentes/{id}, /recurrentes/{id}/aplicar
+// ---------------------------------------------------------------------------
+
+if ($uri === '/recurrentes') {
+    if ($method === 'GET') {
+        $stmt = kf_pdo()->prepare(
+            'SELECT r.*, c.nombre AS categoria_nombre, c.icono AS categoria_icono, c.color AS categoria_color
+               FROM recurrentes r
+               LEFT JOIN categorias c ON c.id = r.categoria_id AND c.usuario_id = r.usuario_id
+              WHERE r.usuario_id = ?
+              ORDER BY r.activo DESC, r.dia_corte ASC, r.nombre ASC'
+        );
+        $stmt->execute([$usuarioId]);
+        $rows = array_map(static fn (array $r): array => [
+            'id' => (int) $r['id'],
+            'nombre' => (string) $r['nombre'],
+            'tipo' => (string) $r['tipo'],
+            'monto' => round((float) $r['monto'], 2),
+            'categoria_id' => $r['categoria_id'] !== null ? (int) $r['categoria_id'] : null,
+            'categoria' => $r['categoria_nombre'] ?? null,
+            'categoria_icono' => $r['categoria_icono'] ?? null,
+            'categoria_color' => $r['categoria_color'] ?? null,
+            'medio_pago' => (string) $r['medio_pago'],
+            'dia_corte' => (int) $r['dia_corte'],
+            'activo' => (bool) (int) $r['activo'],
+            'ultimo_aplicado' => $r['ultimo_aplicado'] !== null ? (string) $r['ultimo_aplicado'] : null,
+        ], $stmt->fetchAll());
+
+        kf_json(['ok' => true, 'recurrentes' => $rows]);
+    }
+
+    if ($method === 'POST') {
+        $data = kf_body();
+        $nombre = trim((string) ($data['nombre'] ?? ''));
+        $tipo = (string) ($data['tipo'] ?? 'egreso');
+        $monto = round((float) ($data['monto'] ?? 0), 2);
+        $categoriaId = !empty($data['categoria_id']) ? (int) $data['categoria_id'] : null;
+        $medio = (string) ($data['medio_pago'] ?? KF_MEDIOS[0]);
+        $dia = max(1, min(31, (int) ($data['dia_corte'] ?? 1)));
+
+        if ($nombre === '' || mb_strlen($nombre) > 100) {
+            kf_error('El nombre es obligatorio.', 422);
+        }
+        if (!in_array($tipo, ['ingreso', 'egreso'], true) || $monto <= 0) {
+            kf_error('Tipo o monto inválido.', 422);
+        }
+        if (!in_array($medio, KF_MEDIOS, true)) {
+            kf_error('Medio de pago inválido.', 422);
+        }
+        if ($categoriaId !== null) {
+            $chk = kf_pdo()->prepare('SELECT id FROM categorias WHERE id = ? AND usuario_id = ?');
+            $chk->execute([$categoriaId, $usuarioId]);
+            if (!$chk->fetch()) {
+                kf_error('Categoría no encontrada.', 422);
+            }
+        }
+
+        $pdo = kf_pdo();
+        $stmt = $pdo->prepare(
+            'INSERT INTO recurrentes (usuario_id, nombre, tipo, monto, categoria_id, medio_pago, dia_corte, activo)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 1)'
+        );
+        $stmt->execute([$usuarioId, $nombre, $tipo, $monto, $categoriaId, $medio, $dia]);
+        kf_json(['ok' => true, 'id' => (int) $pdo->lastInsertId()], 201);
+    }
+
+    kf_error('Método no permitido.', 405);
+}
+
+if (preg_match('#^/recurrentes/(\d+)/aplicar$#', $uri, $matches) && $method === 'POST') {
+    $recId = (int) $matches[1];
+    $pdo = kf_pdo();
+    $stmt = $pdo->prepare('SELECT * FROM recurrentes WHERE id = ? AND usuario_id = ?');
+    $stmt->execute([$recId, $usuarioId]);
+    $rec = $stmt->fetch();
+    if (!is_array($rec)) {
+        kf_error('Recurrente no encontrado.', 404);
+    }
+
+    $fecha = date('Y-m-d');
+    $periodo = kf_periodo_from_date($fecha);
+    $quincena = kf_quincena_from_date($fecha);
+
+    $pdo->beginTransaction();
+    try {
+        $ins = $pdo->prepare(
+            'INSERT INTO movimientos (usuario_id, tipo, monto, fecha, periodo, quincena, categoria_id, medio_pago, nota)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        );
+        $ins->execute([
+            $usuarioId,
+            $rec['tipo'],
+            $rec['monto'],
+            $fecha,
+            $periodo,
+            $quincena,
+            $rec['categoria_id'],
+            $rec['medio_pago'],
+            $rec['nombre'],
+        ]);
+        $movId = (int) $pdo->lastInsertId();
+        $pdo->prepare('UPDATE recurrentes SET ultimo_aplicado = ? WHERE id = ? AND usuario_id = ?')
+            ->execute([$fecha, $recId, $usuarioId]);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        throw $e;
+    }
+
+    kf_json(['ok' => true, 'movimiento' => kf_fetch_movimiento($movId, $usuarioId)], 201);
+}
+
+if (preg_match('#^/recurrentes/(\d+)$#', $uri, $matches) && $method === 'DELETE') {
+    $stmt = kf_pdo()->prepare('DELETE FROM recurrentes WHERE id = ? AND usuario_id = ?');
+    $stmt->execute([(int) $matches[1], $usuarioId]);
+    if ($stmt->rowCount() === 0) {
+        kf_error('Recurrente no encontrado.', 404);
+    }
+    kf_json(['ok' => true]);
+}
+
+// ---------------------------------------------------------------------------
+//  /metas, /metas/{id}, /metas/{id}/abonar
+// ---------------------------------------------------------------------------
+
+if ($uri === '/metas') {
+    if ($method === 'GET') {
+        $stmt = kf_pdo()->prepare(
+            'SELECT * FROM metas WHERE usuario_id = ? ORDER BY completada ASC, creado_en DESC'
+        );
+        $stmt->execute([$usuarioId]);
+        $rows = array_map(static fn (array $r): array => [
+            'id' => (int) $r['id'],
+            'nombre' => (string) $r['nombre'],
+            'monto_objetivo' => round((float) $r['monto_objetivo'], 2),
+            'monto_actual' => round((float) $r['monto_actual'], 2),
+            'icono' => (string) ($r['icono'] ?? 'savings'),
+            'color' => (string) ($r['color'] ?? '#0F766E'),
+            'fecha_limite' => $r['fecha_limite'] !== null ? (string) $r['fecha_limite'] : null,
+            'completada' => (bool) (int) $r['completada'],
+        ], $stmt->fetchAll());
+
+        kf_json(['ok' => true, 'metas' => $rows]);
+    }
+
+    if ($method === 'POST') {
+        $data = kf_body();
+        $nombre = trim((string) ($data['nombre'] ?? ''));
+        $objetivo = round((float) ($data['monto_objetivo'] ?? 0), 2);
+        $actual = max(0.0, round((float) ($data['monto_actual'] ?? 0), 2));
+        $icono = trim((string) ($data['icono'] ?? 'savings'));
+        $color = trim((string) ($data['color'] ?? '#0F766E'));
+        $fechaLimite = !empty($data['fecha_limite']) && kf_valid_date((string) $data['fecha_limite'])
+            ? (string) $data['fecha_limite']
+            : null;
+
+        if ($nombre === '' || $objetivo <= 0) {
+            kf_error('Nombre y monto objetivo mayor a 0 son obligatorios.', 422);
+        }
+        if (!preg_match('/^[a-z0-9_]{1,50}$/', $icono)) {
+            $icono = 'savings';
+        }
+        if (!kf_valid_hex_color($color)) {
+            $color = '#0F766E';
+        }
+
+        $completada = $actual >= $objetivo ? 1 : 0;
+        $pdo = kf_pdo();
+        $stmt = $pdo->prepare(
+            'INSERT INTO metas (usuario_id, nombre, monto_objetivo, monto_actual, icono, color, fecha_limite, completada)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+        );
+        $stmt->execute([$usuarioId, $nombre, $objetivo, $actual, $icono, $color, $fechaLimite, $completada]);
+        kf_json(['ok' => true, 'id' => (int) $pdo->lastInsertId()], 201);
+    }
+
+    kf_error('Método no permitido.', 405);
+}
+
+if (preg_match('#^/metas/(\d+)/abonar$#', $uri, $matches) && $method === 'POST') {
+    $metaId = (int) $matches[1];
+    $data = kf_body();
+    $abono = round((float) ($data['monto'] ?? 0), 2);
+    if ($abono <= 0) {
+        kf_error('El abono debe ser mayor a 0.', 422);
+    }
+
+    $pdo = kf_pdo();
+    $stmt = $pdo->prepare('SELECT * FROM metas WHERE id = ? AND usuario_id = ?');
+    $stmt->execute([$metaId, $usuarioId]);
+    $meta = $stmt->fetch();
+    if (!is_array($meta)) {
+        kf_error('Meta no encontrada.', 404);
+    }
+
+    $nuevoActual = round((float) $meta['monto_actual'] + $abono, 2);
+    $completada = $nuevoActual >= (float) $meta['monto_objetivo'] ? 1 : 0;
+
+    $pdo->prepare('UPDATE metas SET monto_actual = ?, completada = ? WHERE id = ? AND usuario_id = ?')
+        ->execute([$nuevoActual, $completada, $metaId, $usuarioId]);
+
+    kf_json(['ok' => true, 'monto_actual' => $nuevoActual, 'completada' => (bool) $completada]);
+}
+
+if (preg_match('#^/metas/(\d+)/retirar$#', $uri, $matches) && $method === 'POST') {
+    $metaId = (int) $matches[1];
+    $data = kf_body();
+    $retiro = round((float) ($data['monto'] ?? 0), 2);
+    if ($retiro <= 0) {
+        kf_error('El monto a retirar debe ser mayor a 0.', 422);
+    }
+
+    $pdo = kf_pdo();
+    $stmt = $pdo->prepare('SELECT * FROM metas WHERE id = ? AND usuario_id = ?');
+    $stmt->execute([$metaId, $usuarioId]);
+    $meta = $stmt->fetch();
+    if (!is_array($meta)) {
+        kf_error('Meta no encontrada.', 404);
+    }
+
+    $nuevoActual = max(0.0, round((float) $meta['monto_actual'] - $retiro, 2));
+    $completada = $nuevoActual >= (float) $meta['monto_objetivo'] ? 1 : 0;
+
+    $pdo->prepare('UPDATE metas SET monto_actual = ?, completada = ? WHERE id = ? AND usuario_id = ?')
+        ->execute([$nuevoActual, $completada, $metaId, $usuarioId]);
+
+    kf_json(['ok' => true, 'monto_actual' => $nuevoActual, 'completada' => (bool) $completada]);
+}
+
+if (preg_match('#^/metas/(\d+)$#', $uri, $matches)) {
+    $metaId = (int) $matches[1];
+
+    if ($method === 'PUT') {
+        $pdo = kf_pdo();
+        $stmt = $pdo->prepare('SELECT * FROM metas WHERE id = ? AND usuario_id = ?');
+        $stmt->execute([$metaId, $usuarioId]);
+        $current = $stmt->fetch();
+        if (!is_array($current)) {
+            kf_error('Meta no encontrada.', 404);
+        }
+
+        $data = kf_body();
+        $nombre = array_key_exists('nombre', $data) ? trim((string) $data['nombre']) : (string) $current['nombre'];
+        $objetivo = array_key_exists('monto_objetivo', $data)
+            ? round((float) $data['monto_objetivo'], 2)
+            : round((float) $current['monto_objetivo'], 2);
+        $actual = array_key_exists('monto_actual', $data)
+            ? max(0.0, round((float) $data['monto_actual'], 2))
+            : round((float) $current['monto_actual'], 2);
+        $icono = array_key_exists('icono', $data) ? trim((string) $data['icono']) : (string) $current['icono'];
+        $color = array_key_exists('color', $data) ? trim((string) $data['color']) : (string) $current['color'];
+        $fechaLimite = array_key_exists('fecha_limite', $data)
+            ? (!empty($data['fecha_limite']) && kf_valid_date((string) $data['fecha_limite']) ? (string) $data['fecha_limite'] : null)
+            : ($current['fecha_limite'] !== null ? (string) $current['fecha_limite'] : null);
+
+        if ($nombre === '' || $objetivo <= 0) {
+            kf_error('Nombre y monto objetivo mayor a 0 son obligatorios.', 422);
+        }
+        if (!preg_match('/^[a-z0-9_]{1,50}$/', $icono)) {
+            $icono = 'savings';
+        }
+        if (!kf_valid_hex_color($color)) {
+            $color = '#0F766E';
+        }
+
+        $completada = $actual >= $objetivo ? 1 : 0;
+        $pdo->prepare(
+            'UPDATE metas
+                SET nombre = ?, monto_objetivo = ?, monto_actual = ?, icono = ?, color = ?, fecha_limite = ?, completada = ?
+              WHERE id = ? AND usuario_id = ?'
+        )->execute([$nombre, $objetivo, $actual, $icono, $color, $fechaLimite, $completada, $metaId, $usuarioId]);
+
+        kf_json(['ok' => true]);
+    }
+
+    if ($method === 'DELETE') {
+        $stmt = kf_pdo()->prepare('DELETE FROM metas WHERE id = ? AND usuario_id = ?');
+        $stmt->execute([$metaId, $usuarioId]);
+        if ($stmt->rowCount() === 0) {
+            kf_error('Meta no encontrada.', 404);
+        }
+        kf_json(['ok' => true]);
+    }
+
+    kf_error('Método no permitido.', 405);
+}
+
+// ---------------------------------------------------------------------------
+//  /archivos/{tipo}/{archivo} — Descarga privada autenticada por usuario
+// ---------------------------------------------------------------------------
+
+if (preg_match('#^/archivos/(avatars|recibos)/([a-zA-Z0-9_.-]+)$#', $uri, $matches) && $method === 'GET') {
+    $tipo = $matches[1];
+    $archivo = $matches[2];
+    $prefix = $tipo === 'avatars' ? 'u' : 'r';
+
+    if (!preg_match('/^' . $prefix . '(\d+)_[a-f0-9]+\.(jpg|png|webp)$/', $archivo, $fileMatch)) {
+        kf_error('Archivo no encontrado.', 404);
+    }
+
+    $ownerId = (int) $fileMatch[1];
+    if ($ownerId !== $usuarioId) {
+        kf_error('No tienes permiso para acceder a este archivo.', 403);
+    }
+
+    $ext = $fileMatch[2];
+    $baseDir = realpath(dirname(__DIR__) . '/uploads/' . $tipo);
+    $filePath = $baseDir !== false ? realpath($baseDir . '/' . $archivo) : false;
+
+    if ($baseDir === false || $filePath === false || strpos($filePath, $baseDir . DIRECTORY_SEPARATOR) !== 0 || !is_file($filePath)) {
+        kf_error('Archivo no encontrado.', 404);
+    }
+
+    $mimeMap = ['jpg' => 'image/jpeg', 'png' => 'image/png', 'webp' => 'image/webp'];
+    header('Content-Type: ' . $mimeMap[$ext]);
+    header('Content-Length: ' . (string) filesize($filePath));
+    header('Cache-Control: private, max-age=86400');
+    header('X-Content-Type-Options: nosniff');
+    readfile($filePath);
+    exit;
 }
 
 kf_error('Ruta no encontrada.', 404);

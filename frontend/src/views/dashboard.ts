@@ -3,7 +3,7 @@ import { MaterialIcon, type MaterialIconName } from '../components/MaterialIcon'
 import { openMovimientoModal } from '../components/movimiento-modal'
 import { navigate } from '../router'
 import { api } from '../services/api'
-import { setPeriodo, state } from '../state'
+import { setPeriodo, setQuincena, state } from '../state'
 import type { MedioPago, Resumen } from '../types'
 import {
   emptyState,
@@ -46,20 +46,20 @@ function periodOptions(periodos: string[]): string {
     .join('')
 }
 
-function kpi(
+function kpiCell(
   label: string,
   value: string,
   hint: string,
   tone: string,
   iconName: MaterialIconName,
 ): string {
-  return `<div class="card p-4">
+  return `<div class="p-4 sm:p-5">
     <div class="flex items-center justify-between gap-2">
-      <p class="label">${label}</p>
-      <span class="text-slate-400 dark:text-slate-500">${MaterialIcon(iconName, 'text-[18px]')}</span>
+      <span class="text-xs font-medium text-slate-500 dark:text-slate-400">${label}</span>
+      <span class="text-slate-400 dark:text-slate-500">${MaterialIcon(iconName, 'text-[17px]')}</span>
     </div>
-    <p class="mt-2 break-words text-lg font-semibold leading-tight tracking-tight num sm:text-2xl ${tone}">${value}</p>
-    <p class="mt-1 text-[11px] text-slate-500 dark:text-slate-400">${hint}</p>
+    <p class="mt-2 break-words text-xl font-semibold leading-tight tracking-tight num sm:text-2xl ${tone}">${value}</p>
+    <p class="mt-1 text-[11px] text-slate-400 dark:text-slate-500">${hint}</p>
   </div>`
 }
 
@@ -86,7 +86,7 @@ export async function renderDashboard(view: HTMLElement): Promise<void> {
   view.innerHTML = dashboardSkeleton()
 
   try {
-    const resumen = await api.resumen(state.periodo)
+    const resumen = await api.resumen(state.periodo, state.quincena)
     if (token !== dashboardToken || view.dataset.route !== 'dashboard') return
     view.innerHTML = dashboardHtml(resumen)
     bindDashboard(view)
@@ -139,6 +139,19 @@ function dashboardHtml(resumen: Resumen): string {
   const categorias = resumen.categorias
     .map((categoria) => {
       const clickable = categoria.id !== null
+      const budget = categoria.presupuesto_mensual ?? null
+      const budgetPct = budget && budget > 0 ? Math.round((categoria.total / budget) * 100) : null
+      const budgetBadge =
+        budgetPct !== null
+          ? `<span class="rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+              budgetPct >= 100
+                ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                : budgetPct >= 80
+                  ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                  : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+            }">${budgetPct}% de ${money(budget!)}</span>`
+          : ''
+
       return `<div ${
         clickable ? `data-cat-nav="${categoria.id}" role="button" tabindex="0"` : ''
       } class="${
@@ -147,20 +160,29 @@ function dashboardHtml(resumen: Resumen): string {
           : ''
       }">
         <div class="flex items-baseline justify-between gap-2">
-          <p class="flex min-w-0 items-center gap-2 text-sm">
+          <p class="flex min-w-0 flex-wrap items-center gap-1.5 text-sm">
             <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-white" style="background-color: ${esc(
               categoria.color || '#64748B',
             )}">${MaterialIcon(categoria.icono || 'category', 'text-[14px]')}</span>
             <span class="truncate font-medium">${esc(categoria.nombre)}</span>
             ${categoria.es_gasto_hormiga ? '<span class="badge-teal shrink-0">Hormiga</span>' : ''}
+            ${budgetBadge}
           </p>
           <p class="shrink-0 text-sm font-medium num">${money(categoria.total)}</p>
         </div>
         <div class="mt-1.5 flex items-center gap-2">
           <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
-            <div class="h-full rounded-full" style="width:${clamp(categoria.pct, 0, 100)}%; background-color: ${esc(
-        categoria.color || 'var(--accent-color)',
-      )}"></div>
+            <div class="h-full rounded-full" style="width:${clamp(
+              budgetPct !== null ? budgetPct : categoria.pct,
+              0,
+              100,
+            )}%; background-color: ${
+        budgetPct !== null && budgetPct >= 100
+          ? '#e11d48'
+          : budgetPct !== null && budgetPct >= 80
+            ? '#d97706'
+            : esc(categoria.color || 'var(--accent-color)')
+      }"></div>
           </div>
           <span class="w-12 text-right text-[11px] num text-slate-500 dark:text-slate-400">${pct(categoria.pct)}</span>
         </div>
@@ -173,14 +195,20 @@ function dashboardHtml(resumen: Resumen): string {
       <div>
         <p class="label">Panel financiero</p>
         <h1 class="mt-1 text-2xl font-semibold tracking-tight">Resumen</h1>
-        <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">${esc(periodLabel)}</p>
+        <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">${esc(periodLabel)}${
+    state.quincena !== 'all' ? ` · ${esc(state.quincena)}` : ''
+  }</p>
       </div>
-      <label class="flex items-center gap-2">
-        <span class="label hidden sm:inline">Periodo</span>
-        <select id="periodo-select" class="input h-10 w-full sm:w-56">
+      <div class="flex flex-wrap items-center gap-2">
+        <select id="periodo-select" class="input h-10 w-full sm:w-44">
           ${periodOptions(resumen.periodos)}
         </select>
-      </label>
+        <select id="quincena-select" class="input h-10 w-full sm:w-36">
+          <option value="all" ${state.quincena === 'all' ? 'selected' : ''}>Mes completo</option>
+          <option value="Quincena 1" ${state.quincena === 'Quincena 1' ? 'selected' : ''}>Quincena 1</option>
+          <option value="Quincena 2" ${state.quincena === 'Quincena 2' ? 'selected' : ''}>Quincena 2</option>
+        </select>
+      </div>
     </div>
 
     ${
@@ -198,11 +226,11 @@ function dashboardHtml(resumen: Resumen): string {
           </div>`
     }
 
-    <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
-      ${kpi('Balance neto', money(resumen.totales.balance), 'Disponible del periodo', balanceTone, 'account_balance_wallet')}
-      ${kpi('Ingresos', money(resumen.totales.ingresos), 'Total capturado', 'text-teal-700 dark:text-teal-300', 'trending_up')}
-      ${kpi('Egresos', money(resumen.totales.egresos), 'Total de gastos', 'text-rose-600 dark:text-rose-400', 'receipt_long')}
-      ${kpi('Tasa de ahorro', pct(resumen.totales.tasa_ahorro), 'Ingreso retenido', savingTone, 'savings')}
+    <div class="card grid grid-cols-2 divide-x divide-y divide-slate-200/80 overflow-hidden dark:divide-slate-800/80 lg:grid-cols-4 lg:divide-y-0">
+      ${kpiCell('Balance neto', money(resumen.totales.balance), 'Disponible del periodo', balanceTone, 'account_balance_wallet')}
+      ${kpiCell('Ingresos', money(resumen.totales.ingresos), 'Total capturado', 'text-teal-700 dark:text-teal-300', 'trending_up')}
+      ${kpiCell('Egresos', money(resumen.totales.egresos), 'Total de gastos', 'text-rose-600 dark:text-rose-400', 'receipt_long')}
+      ${kpiCell('Tasa de ahorro', pct(resumen.totales.tasa_ahorro), 'Ingreso retenido', savingTone, 'savings')}
     </div>
 
     <div class="grid gap-4 lg:grid-cols-3">
@@ -274,6 +302,12 @@ function bindDashboard(view: HTMLElement): void {
   view.querySelector<HTMLSelectElement>('#periodo-select')?.addEventListener('change', (event) => {
     const select = event.currentTarget as HTMLSelectElement
     setPeriodo(select.value)
+    window.dispatchEvent(new Event('kf:reload'))
+  })
+
+  view.querySelector<HTMLSelectElement>('#quincena-select')?.addEventListener('change', (event) => {
+    const select = event.currentTarget as HTMLSelectElement
+    setQuincena(select.value)
     window.dispatchEvent(new Event('kf:reload'))
   })
 

@@ -2,10 +2,12 @@ export type ParsedRoute =
   | { name: 'dashboard' }
   | { name: 'movimientos' }
   | { name: 'movimiento-detail'; id: number }
+  | { name: 'plan' }
   | { name: 'categorias' }
   | { name: 'categoria-detail'; id: number }
   | { name: 'perfil' }
   | { name: 'login' }
+  | { name: 'reset-password' }
 
 export const BASE_PATH = import.meta.env.BASE_URL.replace(/\/+$/, '') || '/finanzas'
 
@@ -27,8 +29,14 @@ export function parseRoute(pathname = window.location.pathname): ParsedRoute {
   if (rel === '/login') {
     return { name: 'login' }
   }
+  if (rel === '/reset-password') {
+    return { name: 'reset-password' }
+  }
   if (rel === '/perfil') {
     return { name: 'perfil' }
+  }
+  if (rel === '/plan') {
+    return { name: 'plan' }
   }
   if (rel === '/movimientos') {
     return { name: 'movimientos' }

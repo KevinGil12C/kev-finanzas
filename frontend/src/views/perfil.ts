@@ -1,3 +1,4 @@
+import Swal from 'sweetalert2'
 import * as XLSX from 'xlsx'
 import { MaterialIcon } from '../components/MaterialIcon'
 import { navigate } from '../router'
@@ -10,14 +11,13 @@ import { confirmAction, CURATED_COLORS, showToast } from '../utils/alerts'
 
 async function allMovimientos(): Promise<Movimiento[]> {
   const all: Movimiento[] = []
-  const limit = 1000
-  let offset = 0
+  let cursor: string | undefined
 
   for (;;) {
-    const response = await api.movimientos.list({ periodo: 'all', limit, offset })
+    const response = await api.movimientos.list({ periodo: 'all', limit: 1000, cursor })
     all.push(...response.movimientos)
-    if (response.movimientos.length === 0 || all.length >= response.total) break
-    offset += limit
+    if (!response.has_more || !response.next_cursor) break
+    cursor = response.next_cursor
   }
 
   return all
@@ -215,25 +215,70 @@ export function renderPerfil(view: HTMLElement): void {
     .map((p) => p[0]?.toUpperCase() ?? '')
     .join('')
 
-  view.innerHTML = `<section class="space-y-5">
-    <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-      <div class="flex items-center gap-3.5">
-        <div id="perfil-avatar" class="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl text-lg font-bold text-white shadow-sm" style="background-color: ${esc(
-          avatarColor,
-        )}">${esc(initials || 'KF')}</div>
-        <div>
-          <p class="label">Perfil activo</p>
-          <h1 class="text-2xl font-semibold tracking-tight">${esc(user.nombre)}</h1>
-          <p class="text-xs text-slate-500 dark:text-slate-400">@${esc(user.username)}</p>
+  const avatarHtml = user.avatar_url
+    ? `<button type="button" id="avatar-preview-btn" class="group relative h-20 w-20 shrink-0 overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800" title="Clic para previsualizar o editar">
+        <img src="${esc(user.avatar_url)}" alt="${esc(user.nombre)}" class="h-full w-full object-cover transition group-hover:scale-105" />
+        <span class="absolute inset-0 flex items-center justify-center bg-slate-950/45 text-white opacity-0 transition group-hover:opacity-100">
+          ${MaterialIcon('edit', 'text-[20px]')}
+        </span>
+      </button>`
+    : `<button type="button" id="avatar-preview-btn" class="group relative flex h-20 w-20 shrink-0 items-center justify-center rounded-2xl text-xl font-bold text-white transition hover:brightness-95" style="background-color: ${esc(
+        avatarColor,
+      )}" title="Clic para subir foto">
+        <span id="perfil-avatar-initials">${esc(initials || 'KF')}</span>
+        <span class="absolute -bottom-1 -right-1 flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-slate-900 text-white shadow dark:border-slate-900">
+          ${MaterialIcon('upload', 'text-[14px]')}
+        </span>
+      </button>`
+
+  view.innerHTML = `<section class="min-w-0 space-y-5">
+    <div class="card min-w-0 overflow-hidden p-4 sm:p-5">
+      <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div class="flex min-w-0 items-center gap-3.5 sm:gap-4">
+          ${avatarHtml}
+          <div class="min-w-0 flex-1">
+            <p class="label">Perfil activo</p>
+            <h1 class="truncate text-xl font-semibold tracking-tight sm:text-2xl">${esc(user.nombre)}</h1>
+            <p class="truncate text-xs text-slate-500 dark:text-slate-400">@${esc(user.username)}</p>
+          </div>
         </div>
+        <button type="button" id="logout-btn" class="btn-ghost w-full shrink-0 text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40 sm:w-auto">
+          ${MaterialIcon('logout', 'text-[18px]')} Cerrar sesión
+        </button>
       </div>
-      <button type="button" id="logout-btn" class="btn-ghost text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40">
-        ${MaterialIcon('logout', 'text-[18px]')} Cerrar sesión
-      </button>
+
+      <div
+        id="avatar-dropzone"
+        role="button"
+        tabindex="0"
+        class="mt-4 flex min-w-0 cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 px-3.5 py-4 text-center transition hover:border-[var(--accent-color)] hover:bg-slate-100/70 dark:border-slate-700 dark:bg-slate-800/40 dark:hover:bg-slate-800/70 sm:flex-row sm:justify-between sm:text-left"
+      >
+        <div class="flex min-w-0 items-center gap-3">
+          <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white text-slate-500 shadow-sm dark:bg-slate-800 dark:text-slate-300">
+            ${MaterialIcon('upload', 'text-[20px]')}
+          </span>
+          <div class="min-w-0">
+            <p class="text-xs font-medium text-slate-800 dark:text-slate-200">
+              Arrastra tu foto aquí o <span class="underline decoration-[var(--accent-color)] underline-offset-2">haz clic para elegir</span>
+            </p>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400">JPG, PNG o WebP · máx. 2 MB · vista previa</p>
+          </div>
+        </div>
+        <div class="flex shrink-0 items-center gap-2">
+          ${
+            user.avatar_url
+              ? `<button type="button" id="avatar-remove" class="btn-ghost px-3 py-1.5 text-xs text-rose-600 dark:text-rose-400">
+                  ${MaterialIcon('delete', 'text-[15px]')} Quitar
+                </button>`
+              : ''
+          }
+        </div>
+        <input id="avatar-file" type="file" accept="image/jpeg,image/png,image/webp" class="hidden" />
+      </div>
     </div>
 
-    <div class="grid gap-4 lg:grid-cols-2">
-      <form id="perfil-form" class="card space-y-4 p-5">
+    <div class="grid min-w-0 gap-4 lg:grid-cols-2">
+      <form id="perfil-form" class="card min-w-0 space-y-4 overflow-hidden p-4 sm:p-5">
         <div class="flex items-center gap-2">
           ${MaterialIcon('person', 'text-[20px] text-slate-400')}
           <h2 class="text-base font-semibold">Datos del perfil</h2>
@@ -247,6 +292,13 @@ export function renderPerfil(view: HTMLElement): void {
         <label class="block">
           <span class="label mb-1.5 block">Usuario</span>
           <input id="p-username" type="text" maxlength="60" required class="input" value="${esc(user.username)}" />
+        </label>
+
+        <label class="block">
+          <span class="label mb-1.5 block">Correo electrónico (para recuperación)</span>
+          <input id="p-email" type="email" maxlength="120" class="input" placeholder="tu@correo.com" value="${esc(
+            user.email ?? '',
+          )}" />
         </label>
 
         <div>
@@ -296,8 +348,8 @@ export function renderPerfil(view: HTMLElement): void {
         <button type="submit" id="p-save" class="btn-primary w-full">Guardar perfil y apariencia</button>
       </form>
 
-      <div class="space-y-4">
-        <form id="pin-form" class="card space-y-4 p-5">
+      <div class="min-w-0 space-y-4">
+        <form id="pin-form" class="card min-w-0 space-y-4 overflow-hidden p-4 sm:p-5">
           <div class="flex items-center gap-2">
             ${MaterialIcon('key', 'text-[20px] text-slate-400')}
             <h2 class="text-base font-semibold">Cambiar PIN / contraseña</h2>
@@ -315,7 +367,7 @@ export function renderPerfil(view: HTMLElement): void {
           <button type="submit" id="pin-save" class="btn-ghost w-full">Actualizar credenciales</button>
         </form>
 
-        <div class="card space-y-3 p-5">
+        <div class="card min-w-0 space-y-3 overflow-hidden p-4 sm:p-5">
           <div class="flex items-center gap-2">
             ${MaterialIcon('table_view', 'text-[20px] text-slate-400')}
             <h2 class="text-base font-semibold">Respaldos y exportación</h2>
@@ -337,6 +389,21 @@ export function renderPerfil(view: HTMLElement): void {
             <input id="imp-json" type="file" accept="application/json,.json" class="hidden" />
           </label>
         </div>
+
+        <div class="card min-w-0 space-y-3 overflow-hidden p-4 sm:p-5">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              ${MaterialIcon('lock', 'text-[20px] text-slate-400')}
+              <h2 class="text-base font-semibold">Sesiones activas</h2>
+            </div>
+            <button type="button" id="revoke-sessions-btn" class="text-xs font-medium text-rose-600 hover:underline dark:text-rose-400">
+              Cerrar otras
+            </button>
+          </div>
+          <div id="sesiones-list" class="divide-y divide-slate-100 text-xs dark:divide-slate-800">
+            <p class="py-2 text-slate-400">Cargando sesiones…</p>
+          </div>
+        </div>
       </div>
     </div>
   </section>`
@@ -344,8 +411,8 @@ export function renderPerfil(view: HTMLElement): void {
   view.querySelectorAll<HTMLButtonElement>('[data-p-avatar]').forEach((btn) => {
     btn.addEventListener('click', () => {
       avatarColor = btn.dataset.pAvatar || CURATED_COLORS[0]
-      const avatarEl = view.querySelector<HTMLElement>('#perfil-avatar')
-      if (avatarEl) avatarEl.style.backgroundColor = avatarColor
+      const avatarEl = view.querySelector<HTMLElement>('#avatar-preview-btn')
+      if (avatarEl && !user.avatar_url) avatarEl.style.backgroundColor = avatarColor
       view.querySelectorAll<HTMLButtonElement>('[data-p-avatar]').forEach((b) => {
         const active = b.dataset.pAvatar === avatarColor
         b.classList.toggle('scale-110', active)
@@ -392,19 +459,164 @@ export function renderPerfil(view: HTMLElement): void {
     const btn = view.querySelector<HTMLButtonElement>('#p-save')!
     const nombre = view.querySelector<HTMLInputElement>('#p-nombre')!.value.trim()
     const username = view.querySelector<HTMLInputElement>('#p-username')!.value.trim()
+    const email = view.querySelector<HTMLInputElement>('#p-email')!.value.trim()
 
     await withButton(btn, 'Guardando…', async () => {
       const res = await api.perfil.update({
         nombre,
         username,
+        email,
         avatar_color: avatarColor,
         tema_preferido: tema,
         color_acento: accentColor,
       })
       setUsuario(res.usuario)
+      window.dispatchEvent(new Event('kf:user-updated'))
       showToast('Perfil actualizado')
       renderPerfil(view)
     })
+  })
+
+  const avatarFileInput = view.querySelector<HTMLInputElement>('#avatar-file')!
+  const dropzone = view.querySelector<HTMLElement>('#avatar-dropzone')!
+
+  const handleAvatarFile = async (file: File): Promise<void> => {
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      showToast('Usa una imagen JPG, PNG o WebP.', 'error')
+      return
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      showToast('La imagen debe pesar máximo 2 MB.', 'error')
+      return
+    }
+
+    const previewUrl = URL.createObjectURL(file)
+    try {
+      const result = await Swal.fire({
+        title: 'Vista previa de foto',
+        width: 'min(24rem, calc(100vw - 1.5rem))',
+        html: `<div class="flex flex-col items-center gap-3 py-2">
+          <img src="${previewUrl}" alt="Vista previa" class="h-36 w-36 rounded-2xl border border-slate-200 object-cover shadow-sm dark:border-slate-700" />
+          <p class="text-xs text-slate-500 dark:text-slate-400">Así se verá tu foto de perfil en la barra superior y en tu cuenta.</p>
+        </div>`,
+        showCancelButton: true,
+        confirmButtonText: 'Guardar foto',
+        cancelButtonText: 'Cancelar',
+        reverseButtons: true,
+        customClass: {
+          popup: 'kf-swal-popup',
+          title: 'kf-swal-title',
+          htmlContainer: 'kf-swal-html',
+          confirmButton: 'kf-swal-confirm',
+          cancelButton: 'kf-swal-cancel',
+        },
+      })
+
+      if (!result.isConfirmed) return
+
+      const res = await api.perfil.uploadAvatar(file)
+      setUsuario(res.usuario)
+      window.dispatchEvent(new Event('kf:user-updated'))
+      showToast('Foto de perfil actualizada')
+      renderPerfil(view)
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'No se pudo subir la foto.', 'error')
+    } finally {
+      URL.revokeObjectURL(previewUrl)
+    }
+  }
+
+  avatarFileInput.addEventListener('change', () => {
+    const file = avatarFileInput.files?.[0]
+    avatarFileInput.value = ''
+    if (file) void handleAvatarFile(file)
+  })
+
+  dropzone.addEventListener('click', (e) => {
+    if ((e.target as HTMLElement).closest('#avatar-remove')) return
+    avatarFileInput.click()
+  })
+
+  dropzone.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault()
+      avatarFileInput.click()
+    }
+  })
+
+  dropzone.addEventListener('dragover', (e) => {
+    e.preventDefault()
+    dropzone.classList.add('border-[var(--accent-color)]', 'bg-teal-50/40', 'dark:bg-teal-950/30')
+  })
+
+  dropzone.addEventListener('dragleave', () => {
+    dropzone.classList.remove('border-[var(--accent-color)]', 'bg-teal-50/40', 'dark:bg-teal-950/30')
+  })
+
+  dropzone.addEventListener('drop', (e) => {
+    e.preventDefault()
+    dropzone.classList.remove('border-[var(--accent-color)]', 'bg-teal-50/40', 'dark:bg-teal-950/30')
+    const file = e.dataTransfer?.files?.[0]
+    if (file) void handleAvatarFile(file)
+  })
+
+  view.querySelector('#avatar-preview-btn')?.addEventListener('click', async () => {
+    if (!user.avatar_url) {
+      avatarFileInput.click()
+      return
+    }
+    const res = await Swal.fire({
+      title: esc(user.nombre),
+      width: 'min(26rem, calc(100vw - 1.5rem))',
+      html: `<div class="flex flex-col items-center gap-3 py-2">
+        <img src="${esc(user.avatar_url)}" alt="${esc(user.nombre)}" class="h-52 w-52 rounded-2xl border border-slate-200 object-cover shadow dark:border-slate-700" />
+      </div>`,
+      showCancelButton: true,
+      showDenyButton: true,
+      confirmButtonText: 'Cambiar foto',
+      denyButtonText: 'Quitar foto',
+      cancelButtonText: 'Cerrar',
+      customClass: {
+        popup: 'kf-swal-popup',
+        title: 'kf-swal-title',
+        htmlContainer: 'kf-swal-html',
+        confirmButton: 'kf-swal-confirm',
+        denyButton: 'kf-swal-confirm-danger',
+        cancelButton: 'kf-swal-cancel',
+      },
+    })
+
+    if (res.isConfirmed) {
+      avatarFileInput.click()
+    } else if (res.isDenied) {
+      try {
+        const updated = await api.perfil.deleteAvatar()
+        setUsuario(updated.usuario)
+        window.dispatchEvent(new Event('kf:user-updated'))
+        showToast('Foto eliminada')
+        renderPerfil(view)
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'No se pudo quitar la foto.', 'error')
+      }
+    }
+  })
+
+  view.querySelector('#avatar-remove')?.addEventListener('click', async () => {
+    const ok = await confirmAction({
+      title: '¿Quitar foto de perfil?',
+      confirmText: 'Quitar',
+      danger: true,
+    })
+    if (!ok) return
+    try {
+      const res = await api.perfil.deleteAvatar()
+      setUsuario(res.usuario)
+      window.dispatchEvent(new Event('kf:user-updated'))
+      showToast('Foto eliminada')
+      renderPerfil(view)
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'No se pudo quitar la foto.', 'error')
+    }
   })
 
   view.querySelector('#pin-form')?.addEventListener('submit', async (e) => {
@@ -442,6 +654,65 @@ export function renderPerfil(view: HTMLElement): void {
       showToast(err instanceof Error ? err.message : 'Archivo JSON inválido', 'error')
     } finally {
       input.value = ''
+    }
+  })
+
+  const loadSesiones = async (): Promise<void> => {
+    const listEl = view.querySelector<HTMLElement>('#sesiones-list')
+    if (!listEl) return
+    try {
+      const res = await api.sesiones.list()
+      listEl.innerHTML = res.sesiones
+        .map(
+          (s) => `<div class="flex items-center justify-between gap-2 py-2">
+            <div class="min-w-0">
+              <p class="truncate font-medium text-slate-700 dark:text-slate-200">${esc(
+                s.user_agent.slice(0, 64),
+              )}</p>
+              <p class="text-[11px] text-slate-400">Iniciada: ${esc(s.creado_en.slice(0, 10))}</p>
+            </div>
+            ${
+              s.es_actual
+                ? '<span class="badge-teal shrink-0">Este dispositivo</span>'
+                : `<button type="button" data-del-session="${s.id}" class="btn-ghost shrink-0 px-2.5 py-1 text-[11px] text-rose-600 dark:text-rose-400">Cerrar</button>`
+            }
+          </div>`,
+        )
+        .join('')
+
+      listEl.querySelectorAll<HTMLElement>('[data-del-session]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const sid = Number(btn.dataset.delSession)
+          if (!(await confirmAction({ title: '¿Cerrar esta sesión?', danger: true }))) return
+          try {
+            await api.sesiones.revokeOne(sid)
+            showToast('Sesión cerrada')
+            void loadSesiones()
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'No se pudo cerrar.', 'error')
+          }
+        })
+      })
+    } catch {
+      listEl.innerHTML = '<p class="py-2 text-slate-400">No se pudieron cargar las sesiones.</p>'
+    }
+  }
+  void loadSesiones()
+
+  view.querySelector('#revoke-sessions-btn')?.addEventListener('click', async () => {
+    const ok = await confirmAction({
+      title: '¿Cerrar todas las demás sesiones?',
+      text: 'Solo permanecerá abierta la sesión de este dispositivo.',
+      confirmText: 'Cerrar otras sesiones',
+      danger: true,
+    })
+    if (!ok) return
+    try {
+      const res = await api.sesiones.revokeOthers()
+      showToast(`Se cerraron ${res.cerradas} sesión(es)`)
+      void loadSesiones()
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'No se pudieron cerrar.', 'error')
     }
   })
 
